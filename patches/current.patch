@@ -1,0 +1,1794 @@
+diff --git a/dm/games/0400C76024710000/README.md b/dm/games/0400C76024710000/README.md
+index 0f7cc84..2dac3f9 100644
+--- a/dm/games/0400C76024710000/README.md
++++ b/dm/games/0400C76024710000/README.md
+@@ -38,6 +38,8 @@ Through `DM_CTL`, silent (`DM_AUDIO=0`) and with `DM_FOCUS_KEEP=1`: press `A` ab
+ 
+ ## Open
+ 
++- **iPhone partial diagnostic, 2026-11-12 (current):** 0.5 restored some artwork after adding two previously missing shaders, but lunar terrain remains absent and the opening is extremely slow (user reports title 17–24 FPS, opening ~1 FPS). Eight additional opening shader keys failed to load; a separate partial library now includes them and their compiler-selected related entries. This is not a complete shader library or a playable-performance claim. The run explicitly used handheld mode (`DM_OPMODE=0`): MetalFX logs **640×360 → 1280×720**; the on-screen compositor size is not the internal 3D render size. Long-frame reports attribute ~1–2 s to texture uploads on some opening frames. `DM_NVN_CPUPROF=1` now adds `[upload-prof]` timings for CPU uploads over 50 ms (allocation, sparse protection, gathering/setup, staging waits, deswizzle/encoding and flush, plus total CPU/wall), to distinguish those causes without changing synchronization or residency. The diagnostic still uses `DM_NVN_GMEM_RES=0`; raw GPU table residency remains unresolved. Do not repeat the previous `GMEM_RES=1` iPhone configuration that froze the phone. The 0.6 trace narrows the long upload phase to staging/waits (up to 2.1 s; CPU conversion normally below 3 ms), but a victim-of-GPU-recovery error appears first, so those timings can be recovery aftermath. The user's HUD reports 1600×900 input; the one logged 640×360→1280×720 scaler creation does not establish the size of every pass. 0.7 separates the staging subphases and captures recovery context with opt-in `DM_NVN_CAPTURE_RECOVERY=1`; neither is a rendering fix.
++
+ - **Runaway kernels (current).** Three of the game's kernels run loops whose trip count comes from data, and on some inputs they run for minutes, which the GPU watchdog ends (`DM_NVN_GPU_WATCHDOG`, the process exits instead of the Mac's GPU wedging):
+   - `26166d3726a4ab4b`, a software rasterizer: at the tower ring it gets screen-sized triangles and walks every pixel of their bounding box;
+   - `6a3750228d1d60b2`, a particle emitter: its loop bound is read as a float from a GPU scratch block the game reuses between effects, and on the emitter's first frame (before its own init pass, which runs one pass later) the block holds another effect's floats, about 1e9, so every thread runs to the end;
+@@ -73,3 +75,13 @@ Through `DM_CTL`, silent (`DM_AUDIO=0`) and with `DM_FOCUS_KEEP=1`: press `A` ab
+ - [LDC with the bank in its address register (`.IS`)](../../../docs/reference/shaders.md#ldc-with-the-bank-in-its-address-register-is) and [A deferred write under a false guard](../../../docs/reference/shaders.md#a-deferred-write-under-a-false-guard): c1 read at a run-time index.
+ - [One texture handle read as 2D and as a 2D array](../../../docs/reference/shaders.md#one-texture-handle-read-as-2d-and-as-a-2d-array).
+ - [Pixel `c0 + 0x620`: the sample index and GLSLC's sample position table](../../../docs/reference/shaders.md#pixel-c0--0x620-the-sample-index-and-glslcs-sample-position-table): signed offsets from the centre on an Ounce SDK.
++
++## Local continuation: queue ordering and first iOS diagnostic (2026-11-11)
++
++A local v196608 run reaches third-person gameplay with `DM_NVN_XQ_EVENTS=1`: the particle state headers are valid at first use, whereas the default disabled scheduler lets consumers observe stale data. See [Guest event queue ordering](../../../docs/reference/nvn-objects.md#guest-event-queue-ordering). Two bounded 300-second runs completed without GPU command-buffer errors or watchdog termination. The second had no missing shaders after 51 observed keys were added. This verifies that local opening route, not every later scene or every earlier open issue.
++
++The first unsigned iOS diagnostic builds and links with an explicitly partial, unstamped library: 616 keys from the successful Mac run, compiled from its preserved MSL with the chain's iOS compiler and side-variant helpers. It includes no game image; the user's image is transferred separately. No iPhone launch or gameplay is verified yet. A full shader build remains incomplete. `DM_NVN_XQ_EVENTS=1` and the diagnostic virtual alias size are carried in the diagnostic environment. Extended virtual address space is requested, but actual host capability on the phone remains unverified.
++
++### Local iPhone GPU residency investigation (2026-11-11)
++
++With the alias region reduced to48GiB (57.5GiB total virtual reservation), the iPhone16Pro runs the native startup with JIT disabled, then fails during loading. An instrumented run explicitly reports IOGPU insufficient memory: the residency set holds5,329MiB, including4,418MiBsharedbuffers; Metal allocated7,228MiB against a5,461MiBrecommended working set. The large overlapping lookup/table buffers match [Large pools held twice](../../../docs/reference/memory.md#large-pools-held-twice-in-the-residency-set-lookup-chunks-table-segments-and-a-pool-that-grows). Adapted the host-only fixes from upstream PR1614(9e103a6), retaining this checkout's newer host logic. Focused sparse-safe118,sparse-run56,CPUtexture98andvertex-buffer115checks pass. The updated iPhone diagnostic is built for runtime comparison; its memory improvement and gameplay remain unverified.
+diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
+index 148592a..af29179 100644
+--- a/dm/gfx/nvn/hle_nvn.c
++++ b/dm/gfx/nvn/hle_nvn.c
+@@ -2733,15 +2733,15 @@ static void vrun_set_(struct vpool *v, uint64_t lo, uint64_t hi, int mapped) {
+     }
+     if (mapped) { if (nn <= cap) { nl[nn][0] = mlo; nl[nn][1] = mhi; } nn++; }
+     if (nn > cap) { static int lines; if (lines++ < 8) LOG("[RED] virtual pool %p: more than %d separate mapped runs; mapping request [%#llx, %#llx) not tracked", (const void *)v->pool, cap, (unsigned long long)lo, (unsigned long long)hi); return; }
+-    int grown = 0;   // the merged run is the run that started at mlo, grown at its end by pages it did not hold (only new pages: a buffer over remapped ones would read the old ones)
++    int grown = 0, grew = 0;   // the merged run is the run that started at mlo, grown at its end by pages it did not hold (only new pages: a buffer over remapped ones would read the old ones); grew: that, refused by mtl_pool_extend as a plain pool
+     for (int k = 0; k < v->nrun; k++) {   // then the lookup: old runs out, new ones in
+         uint64_t a = v->run[k].lo, b = v->run[k].hi;
+         if (b < lo || a > hi || (!mapped && (b == lo || a == hi))) continue;
+-        if (mapped && a == mlo && lo >= b && mtl_pool_extend(v->base + a, mhi - mlo)) { grown = 1; continue; }
++        if (mapped && a == mlo && lo >= b) { if (mtl_pool_extend(v->base + a, mhi - mlo)) { grown = 1; continue; } grew = 1; }
+         mtl_pool_del(v->base + a);
+         if (!mapped) { if (a < lo) mtl_pool_add(v->base + a, lo - a); if (b > hi) mtl_pool_add(v->base + hi, b - hi); }
+     }
+-    if (mapped && !grown) mtl_pool_add(v->base + mlo, mhi - mlo);   // a large pool grown at its end keeps its entry (mtl_pool_extend)
++    if (mapped && !grown) { if (grew) mtl_pool_add_grown(v->base + mlo, mhi - mlo); else mtl_pool_add(v->base + mlo, mhi - mlo); }   // a large pool grown at its end keeps its entry (mtl_pool_extend); a plain one that grew becomes one from 64 MB (mtl_pool_add_grown)
+     for (int a = 1; a < nn; a++) for (int b = a; b > 0 && nl[b][0] < nl[b - 1][0]; b--) { uint64_t t0 = nl[b][0], t1 = nl[b][1]; nl[b][0] = nl[b - 1][0]; nl[b][1] = nl[b - 1][1]; nl[b - 1][0] = t0; nl[b - 1][1] = t1; }
+     v->nrun = nn; for (int k = 0; k < nn; k++) { v->run[k].lo = nl[k][0]; v->run[k].hi = nl[k][1]; }
+ }
+diff --git a/dm/gfx/nvn/nvn_dcap.inc b/dm/gfx/nvn/nvn_dcap.inc
+index 42ee3b0..97c4d85 100644
+--- a/dm/gfx/nvn/nvn_dcap.inc
++++ b/dm/gfx/nvn/nvn_dcap.inc
+@@ -136,7 +136,11 @@ static int dcap_tex_layout(DcapTex *x, long *budget) {
+     id<MTLTexture> t = x->t; MTLPixelFormat pf = t.pixelFormat;
+     if (t.sampleCount > 1) { snprintf(x->note, sizeof x->note, "multisample: not captured"); return 0; }
+     if (t.storageMode == MTLStorageModeMemoryless) { snprintf(x->note, sizeof x->note, "memoryless: not captured"); return 0; }
+-    if (pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatX32_Stencil8 || pf == MTLPixelFormatStencil8 || pf == MTLPixelFormatDepth24Unorm_Stencil8) { snprintf(x->note, sizeof x->note, "depth-stencil: not captured"); return 0; }
++    if (pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatX32_Stencil8 || pf == MTLPixelFormatStencil8
++#if !TARGET_OS_IPHONE
++        || pf == MTLPixelFormatDepth24Unorm_Stencil8 // This format is unavailable on iOS.
++#endif
++    ) { snprintf(x->note, sizeof x->note, "depth-stencil: not captured"); return 0; }
+     if (pf >= MTLPixelFormatASTC_4x4_sRGB && pf <= MTLPixelFormatASTC_12x12_HDR) { snprintf(x->note, sizeof x->note, "ASTC: not captured"); return 0; }
+     int bb = bc_block_bytes(pf), etc = pf >= MTLPixelFormatEAC_R11Unorm && pf <= MTLPixelFormatETC2_RGB8A1_sRGB;
+     size_t bpb = pf == MTLPixelFormatDepth32Float ? 4 : pf == MTLPixelFormatDepth16Unorm ? 2 : mtl_pf_block_bytes(pf);
+diff --git a/dm/gfx/nvn/nvn_mtl.h b/dm/gfx/nvn/nvn_mtl.h
+index 251569d..6bc7a46 100644
+--- a/dm/gfx/nvn/nvn_mtl.h
++++ b/dm/gfx/nvn/nvn_mtl.h
+@@ -69,6 +69,7 @@ void mtl_finish(void);                               // Wait for all submitted c
+ uint64_t mtl_done_fence(void);                       // the newest fence the GPU has completed (and its CPU-visible effects published)
+ int64_t mtl_up_seq_now(void); int mtl_up_busy_through(int64_t seq);   // upload batches: the newest begun; one begun at or before seq still open or running
+ void mtl_pool_update_begin(void); void mtl_pool_update_end(void);   // around a sparse run update (vrun_set): lookups and the pool table see it whole
++void mtl_pool_add_grown(const void *mem, uint64_t size);  // a sparse run grown at its end that mtl_pool_extend refused: a large pool in chunks from 64 MB on (DM_NVN_GROW_CHUNKS)
+ int mtl_pool_extend(const void *mem, uint64_t size);  // a large pool grown at its end keeps its entry and buffers (0: not a large pool, delete and add it)
+ int mtl_sparse_safe(void);                           // DM_NVN_SPARSE_SAFE (default on): zero-copy ranges checked before IOGPU wires them; sparse pools keep pages under live buffers (hle_nvn.c vpool_map)
+ // expl2 (2026-11-07, nvn_expl2.inc; all off by default): DM_NVN_VA_AUDIT, DM_NVN_REMAP_REFRESH, DM_NVN_ALIAS_FENCE
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index d738a78..24b0e08 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -3,6 +3,13 @@
+ #import <QuartzCore/CAMetalLayer.h>
+ #import <QuartzCore/CAMetalDisplayLink.h>
+ #import <MetalFX/MetalFX.h>
++// Xcode 26's headers do not declare these public macOS/iOS 27 setters. Calls remain under the OS 27 availability check below; this declaration only lets an older SDK build the host.
++@protocol DmTemporalScalerOffsets <NSObject>
++@property (nonatomic) NSUInteger colorContentOffsetX, colorContentOffsetY;
++@property (nonatomic) NSUInteger depthContentOffsetX, depthContentOffsetY;
++@property (nonatomic) NSUInteger motionContentOffsetX, motionContentOffsetY;
++@property (nonatomic) NSUInteger outputOffsetX, outputOffsetY;
++@end
+ #undef I   // MetalFX brings in <complex.h>, whose I (the imaginary unit) would shadow the local tables named I below
+ #import <ImageIO/ImageIO.h>
+ #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+@@ -13,6 +20,7 @@
+ #include <sys/mman.h>
+ #include <sys/sysctl.h>
+ #include <fcntl.h>
++#include <signal.h>
+ #include <TargetConditionals.h>
+ #if TARGET_OS_IPHONE
+ #include <os/proc.h>   // os_proc_available_memory: for the memory readout line
+@@ -356,6 +364,8 @@ static void ws_report(uint64_t frame, uint64_t frames) {
+ static int ww_auto_on(void); static void ww_auto_hit(uint64_t lo, uint64_t n, const char *key); static void ww_commit(uint64_t fence); static void ww_unprot_span(uintptr_t a, uintptr_t b);
+ static void ww_note_wait(int kind, uint64_t fence, int blocked); static int lfx_on(void); static int lfx_take(int wwi1); static void lfx_summary(void); static void safk_note(const char *key); static int g_safk_hit; static int ws_every(void);
+ static NSHashTable *g_res_objects;
++static int g_res_grew;   // the changes the next commit carries include an addition (g_res_dirty, under g_res_mu)
++static _Atomic uint64_t g_guard_set;   // what the residency set holds after its next commit: its size at the last one and what res_add added since. Kept apart for the timer, as a stuck commit holds the set's lock
+ static _Atomic unsigned g_image_heap_n, g_big_n;   // g_big_n: large pools in chunks, whose buffers overlap (BIG_MIN)
+ static inline MTL4VisibilityOptions resource_vis(void) { return MTL4VisibilityOptionDevice | (g_image_heap_n || g_big_n ? MTL4VisibilityOptionResourceAlias : 0); }
+ // Residency churn by call site (the power line every 300 frames, mtl_res_stats): each commit with changes is a kernel call whose cost grows with what was added or removed
+@@ -386,7 +396,7 @@ static void res_add_at(id<MTLAllocation> allocation, int line) { @autoreleasepoo
+     { int k = 0; while (k < RS_SITES - 1 && g_rs_site[k].line && g_rs_site[k].line != line) k++; g_rs_site[k].line = line; g_rs_site[k].n++; g_rs_site[k].bytes += r.allocatedSize; }
+     [g_res addAllocation:(id<MTLAllocation>)r];
+     [g_res_objects addObject:r];
+-    g_res_dirty = 1;
++    g_res_dirty = g_res_grew = 1; atomic_fetch_add_explicit(&g_guard_set, r.allocatedSize, memory_order_relaxed);   // see g_guard_set
+     res_bytes_note((int64_t)r.allocatedSize);
+     pthread_mutex_unlock(&g_res_mu);
+ } }
+@@ -399,6 +409,10 @@ static void res_remove(id<MTLAllocation> r) { @autoreleasepool {
+     [g_res_objects removeObject:r];
+     if (!g_res_pending) g_res_pending = [NSMutableArray array]; [g_res_pending addObject:r];   // alive until the removal is committed (see g_res_pending)
+     g_res_dirty = 1; g_rs_rm++; res_bytes_note(-(int64_t)r.allocatedSize);
++    // what the set holds after its next commit (guard_used) leaves this out, as res_add_at counts what it adds: a load that retires and replaces buffers in one burst counted
++    // only the additions, and PRAGMATA's guard stopped the game at 5,555 MB with the committed set never past 4,220 MB (8 GB Mac; #1615)
++    { uint64_t was = atomic_load_explicit(&g_guard_set, memory_order_relaxed), sz = r.allocatedSize;
++      while (!atomic_compare_exchange_weak_explicit(&g_guard_set, &was, was > sz ? was - sz : 0, memory_order_relaxed, memory_order_relaxed)) {} }
+     pthread_mutex_unlock(&g_res_mu);
+ } }
+ @interface NvImageHeap : NSObject { @public id<MTLHeap> heap; } @end
+@@ -436,8 +450,7 @@ static void res_check(id r, const char *what, int reg) {
+         MLOG("[RED] missing residency #%d: %s slot %d %s %p (parent chain %d deep) allocated %lu B storage mode %lu%s", nbad, what, reg, is_tex ? "texture" : "buffer", (__bridge void *)a, hops, (unsigned long)a.allocatedSize, (unsigned long)a.storageMode,
+              t ? [NSString stringWithFormat:@" format %lu %lux%lu type %lu usage %#lx", (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.textureType, (unsigned long)t.usage].UTF8String : ""); }
+ }
+-// DM_NVN_RES_LIMIT_MB (a test guard, off unless set; as #1319's): before a commit would make the residency set larger than that, report what it holds and end the process at once
+-// (exit 72), committing nothing more: a set the kernel cannot wire made IOGPU's prepare fail (kIOReturnNoMemory) and the kernel panic in its error path (PRAGMATA, 24 GB Mac, 2026-11-05).
++// DM_NVN_RES_LIMIT_MB, #1319's test guard (exit 72 before a commit past it), is now the GPU memory guard's stop level (below). What is left of it here is the wired-memory test guard.
+ // Ending without the commit is the safe side: work already submitted only uses what was committed before. Caller holds g_res_mu
+ static void res_top(const char *why);
+ // The machine's wired memory (host_statistics64: wire_count pages), what IOGPU's prepare runs out of; the residency set's own size counts pages twice where buffers overlap
+@@ -448,7 +461,7 @@ uint64_t sys_wired_bytes(void) {
+     return (uint64_t)vs.wire_count * (uint64_t)vm_kernel_page_size;
+ }
+ static uint64_t g_wired_peak;
+-// DM_NVN_WIRED_LIMIT_MB (a test guard, off unless set): the same as DM_NVN_RES_LIMIT_MB below, on the machine's wired memory (checked at most every 20 ms before a commit)
++// DM_NVN_WIRED_LIMIT_MB (a test guard, off unless set): end the process before a commit (exit 73) once the machine's wired memory (checked at most every 20 ms before a commit)
+ static void wired_limit_check(void) {
+     static long lim = -1; static uint64_t next; if (lim < 0) { const char *e = getenv("DM_NVN_WIRED_LIMIT_MB"); lim = e ? atol(e) : 0; if (lim > 0) MLOG("DM_NVN_WIRED_LIMIT_MB=%ld: the process ends before the Mac's wired memory grows past it (now %llu MB)", lim, (unsigned long long)(sys_wired_bytes() >> 20)); }
+     if (lim <= 0) return;
+@@ -458,26 +471,49 @@ static void wired_limit_check(void) {
+     MLOG("[RED] the Mac's wired memory %llu MB passed DM_NVN_WIRED_LIMIT_MB=%ld (residency set %llu MB): ending the process before the commit (exit 73)", (unsigned long long)(w >> 20), lim, (unsigned long long)(g_res.allocatedSize >> 20));
+     pthread_mutex_unlock(&g_res_mu); res_top("[RED] wired limit"); fflush(stderr); fflush(stdout); _exit(73);
+ }
+-static void res_limit_check(void) {
+-    wired_limit_check();
+-    static long lim = -1; if (lim < 0) { const char *e = getenv("DM_NVN_RES_LIMIT_MB"); lim = e ? atol(e) : 0; if (lim > 0) MLOG("DM_NVN_RES_LIMIT_MB=%ld: the process ends before the residency set grows past it", lim); }
+-    if (lim <= 0) return;
+-    uint64_t mb = g_res.allocatedSize >> 20;
+-    if (mb <= (uint64_t)lim) return;
+-    MLOG("[RED] residency set %llu MB would pass DM_NVN_RES_LIMIT_MB=%ld: ending the process before the commit (exit 72)", (unsigned long long)mb, lim);
+-    pthread_mutex_unlock(&g_res_mu); res_top("[RED] residency limit"); fflush(stderr); fflush(stdout); _exit(72);
+-}
++// GPU memory guard. GPU memory is wired, and the driver refuses to wire past Metal's working set (recommendedMaxWorkingSetSize: IOGPUScheduler freeToWireMemory fails there). The submit thread
++// then waits in the kernel, where nothing can kill the process: GitHub issue #1326 ended with a Mac frozen until the power button, PR #1319's 8 GB Mac with WindowServer's watchdog. So every commit
++// of the residency set looks first, at the larger of what the commit would leave (the set's allocatedSize, which counts only what was committed, and what was added since) and the device's
++// currentAllocatedSize, which counts a resource from its creation, in a set or not. From about 80% of the working set the submit thread lets go of what can go (guard_evict); from about 95%, if that was not enough, the game stops: a [RED] line says
++// what the set holds and the front end leaves full screen and quits (front_gpu_memory_stop). A commit that adds to the set past the working set itself is not made at all. Callers of res_commit
++// can hold g_mu, so it only reads the sizes and leaves a level for the submit thread (guard_act). A stuck submit thread never comes back to look, so a 100 ms timer reads them too (guard_tick).
++// DM_NVN_RES_LIMIT_MB: =<MB> stops at that size instead (a low one tests this), =0 turns the guard off. On iOS the system ends a process for its footprint long before this, and no front end has
++// been tried with this stop, so there the guard only evicts unless the switch asks for a limit
++enum { GUARD_OK, GUARD_EVICT, GUARD_STOP, GUARD_WALL, GUARD_EVERY = 30, GUARD_TICKS = 10 };   // the evictions are at least GUARD_EVERY frames apart; the timer stops the game after GUARD_TICKS ticks over the stop level
++static struct { uint64_t evict, stop, wall; } g_guard;   // bytes, all 0 with the guard off: the eviction level, the stop level, the size no commit grows past
++static _Atomic int g_guard_lv;   // the highest level met since the submit thread last looked (guard_act)
++static int guard_level(uint64_t used) { return !g_guard.stop ? GUARD_OK : used >= g_guard.wall ? GUARD_WALL : used >= g_guard.stop ? GUARD_STOP : used >= g_guard.evict ? GUARD_EVICT : GUARD_OK; }
++// What the guard measures: the residency set after its next commit (g_guard_set: its size at the last commit and what res_add added since), not the device's currentAllocatedSize.
++// The device counts every no-copy buffer whole, and with large pools in lookup chunks, pool-table segments and sparse-run buffers several of them lie over the same guest pages:
++// PRAGMATA's boot load read 8,134 MB there with the set near 3 GB on an 8 GB Mac, and the wall refused the commits its textures needed. DM_NVN_GUARD_DEVICE=1: the larger of the two
++static int g_guard_dev;   // DM_NVN_GUARD_DEVICE (guard_init)
++static uint64_t guard_used(void) {
++    uint64_t set = atomic_load_explicit(&g_guard_set, memory_order_relaxed);
++    return g_guard_dev ? MAX(set, (uint64_t)g_dev.currentAllocatedSize) : set;
++}
++static void guard_raise(int lv) { int cur = atomic_load(&g_guard_lv); while (lv > cur && !atomic_compare_exchange_weak(&g_guard_lv, &cur, lv)) {} }
++static void guard_act(uint64_t fence);
+ static void res_commit(void) {
+     pthread_mutex_lock(&g_res_mu);
+-    if (g_res_dirty) res_limit_check();
+     NSMutableArray *drop = nil;
+-    if (g_res_dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); [g_res commit]; g_res_dirty = 0; g_rs_commits++; g_rs_commit_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+-        drop = g_res_pending; g_res_pending = nil; }
++    if (g_res_dirty) {
++        wired_limit_check();   // DM_NVN_WIRED_LIMIT_MB (a test guard): may end the process here
++        uint64_t used = guard_used(); int lv = guard_level(used);
++        if (lv) guard_raise(lv);
++        if (lv == GUARD_WALL && g_res_grew) {   // removals alone always go through: they are what brings the set down
++            static uint64_t refused; if (!refused++) MLOG("[RED] GPU memory guard: %llu MB at Metal's working set of %llu MB (residency set after this commit %llu MB, device allocated %llu MB): this residency commit and any after it that add to the set are not made", (unsigned long long)(used >> 20), (unsigned long long)(g_guard.wall >> 20), (unsigned long long)(atomic_load(&g_guard_set) >> 20), (unsigned long long)(g_dev.currentAllocatedSize >> 20));
++            pthread_mutex_unlock(&g_res_mu); return;   // the pending removals stay alive with the changes, for the commit that makes them (g_res_pending)
++        }
++        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); [g_res commit]; g_res_dirty = g_res_grew = 0; g_rs_commits++; g_rs_commit_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
++        atomic_store_explicit(&g_guard_set, g_res.allocatedSize, memory_order_relaxed);
++        drop = g_res_pending; g_res_pending = nil;
++    }
+     pthread_mutex_unlock(&g_res_mu);
+     @autoreleasepool { [drop removeAllObjects]; drop = nil; }   // the committed removals' last references, released outside the lock
+ }
+ // What the residency set holds: totals by kind and the largest objects. At the first GPU out-of-memory error (the error names none of them), and for DM_CTL "restop" (hle_hid.c). The set holds
+ // the game's pools (shared buffers over guest memory), textures, heaps and staging alike
++static int range_cmp(const void *x, const void *y) { uintptr_t a = *(const uintptr_t *)x, b = *(const uintptr_t *)y; return a < b ? -1 : a > b; }
+ static void res_top(const char *why) { @autoreleasepool {
+     enum { N = 24 }; id<MTLAllocation> top[N] = {nil}; uint64_t total = 0, n = 0, kind[4] = {0}, count[4] = {0};
+     pthread_mutex_lock(&g_res_mu);
+@@ -489,6 +525,23 @@ static void res_top(const char *why) { @autoreleasepool {
+     MLOG("%s: the residency set holds %llu objects, %llu MB (Metal's recommended working set %llu MB, GPU allocated %llu MB): textures %llu, %llu MB; heaps %llu, %llu MB; shared buffers %llu, %llu MB; private buffers %llu, %llu MB; the largest:", why,
+          (unsigned long long)n, (unsigned long long)(total >> 20), (unsigned long long)(g_dev.recommendedMaxWorkingSetSize >> 20), (unsigned long long)(g_dev.currentAllocatedSize >> 20),
+          (unsigned long long)count[0], (unsigned long long)(kind[0] >> 20), (unsigned long long)count[1], (unsigned long long)(kind[1] >> 20), (unsigned long long)count[2], (unsigned long long)(kind[2] >> 20), (unsigned long long)count[3], (unsigned long long)(kind[3] >> 20));
++    // Shared buffers may overlap (a large pool's chunks): the pages they cover once; textures by pixel format
++    { enum { NF = 1024 }; uint64_t fb[NF] = {0}, fc[NF] = {0}; size_t nr = 0, cr = 256; uintptr_t (*rg)[2] = malloc(cr * sizeof *rg);
++      pthread_mutex_lock(&g_res_mu);
++      for (id<MTLAllocation> o in g_res_objects.allObjects) {
++          if ([(id)o conformsToProtocol:@protocol(MTLTexture)]) { NSUInteger f = ((id<MTLTexture>)o).pixelFormat; if (f < NF) { fb[f] += o.allocatedSize; fc[f]++; } continue; }
++          if (![(id)o conformsToProtocol:@protocol(MTLBuffer)] || ((id<MTLBuffer>)o).storageMode != MTLStorageModeShared || !rg) continue;
++          if (nr == cr) { void *more = realloc(rg, (cr *= 2) * sizeof *rg); if (!more) { free(rg); rg = NULL; continue; } rg = more; }
++          rg[nr][0] = (uintptr_t)((id<MTLBuffer>)o).contents; rg[nr][1] = rg[nr][0] + ((id<MTLBuffer>)o).length; nr++; }
++      pthread_mutex_unlock(&g_res_mu);
++      uint64_t uni = 0;
++      if (rg) { qsort(rg, nr, sizeof *rg, range_cmp);
++          for (size_t i = 0, j; i < nr; i = j) { uintptr_t lo = rg[i][0], hi = rg[i][1]; for (j = i + 1; j < nr && rg[j][0] <= hi; j++) if (rg[j][1] > hi) hi = rg[j][1]; uni += hi - lo; }
++          free(rg); }
++      char fs[512]; size_t fo = 0; fs[0] = 0;
++      for (int q = 0; q < 8 && fo < sizeof fs; q++) { int best = -1; for (int f = 0; f < NF; f++) if (fb[f] && (best < 0 || fb[f] > fb[best])) best = f;
++          if (best < 0) break; fo += snprintf(fs + fo, sizeof fs - fo, "%sformat %d: %llu, %llu MB", q ? ", " : "", best, (unsigned long long)fc[best], (unsigned long long)(fb[best] >> 20)); fb[best] = 0; }
++      MLOG("  shared buffers cover %llu MB of distinct pages; textures by format: %s", (unsigned long long)(uni >> 20), fs); }
+     for (int k = 0; k < N && top[k]; k++) { id o = top[k];
+         if ([o conformsToProtocol:@protocol(MTLTexture)]) { id<MTLTexture> t = o; MLOG("  texture %lux%lux%lu format %lu levels %lu%s: %llu MB", (unsigned long)t.width, (unsigned long)t.height, (unsigned long)MAX(t.depth, t.arrayLength), (unsigned long)t.pixelFormat, (unsigned long)t.mipmapLevelCount, t.isSparse ? " (sparse)" : "", (unsigned long long)(t.allocatedSize >> 20)); }
+         else if ([o conformsToProtocol:@protocol(MTLHeap)]) MLOG("  heap: %llu MB", (unsigned long long)(((id<MTLHeap>)o).size >> 20));
+@@ -536,16 +589,16 @@ @implementation NvDeferredRelease @end
+ //   defer_obj_unref   = only the reference I hold is no longer wanted, the object itself may still be in use (the view cache of a texture ID may hold the base texture itself): only drop the reference, leave the residency set alone.
+ // Previously only the former existed: when the view cache was invalidated, a texture that 'is still the current storage of some serial' was also removed from the residency set. Invalidation used to happen only when the base texture was really replaced, so it was never hit;
+ // after the transparency chain's in-place composite swapped the storage of two textures, each of the two live textures was removed once this way, and afterwards they are used as attachments and sampled every frame as usual - the GPU accesses non-resident memory.
+-static void defer_obj_release_ex(id obj, int keep_resident) {
++static void defer_obj_at(id obj, int keep_resident, uint64_t fence) {
+     if (!obj) return;
+-    NvDeferredRelease *d = [NvDeferredRelease new]; d->object = obj; d->fence = g_fence + 1; d->keep_resident = keep_resident; d->up_seq = (int64_t)g_up_seq - 1;
++    NvDeferredRelease *d = [NvDeferredRelease new]; d->object = obj; d->fence = fence; d->keep_resident = keep_resident; d->up_seq = (int64_t)g_up_seq - 1;
+     pthread_mutex_lock(&g_deferred_mu);
+     if (!g_deferred) g_deferred = [NSMutableArray array];
+     [g_deferred addObject:d];
+     pthread_mutex_unlock(&g_deferred_mu);
+ }
+-static void defer_obj_release(id obj) { defer_obj_release_ex(obj, 0); }
+-static void defer_obj_unref(id obj) { defer_obj_release_ex(obj, 1); }
++static void defer_obj_release(id obj) { defer_obj_at(obj, 0, g_fence + 1); }
++static void defer_obj_unref(id obj) { defer_obj_at(obj, 1, g_fence + 1); }
+ static pthread_mutex_t g_smu; static int entry_holds(const void *o); static void retire_wait(id o);   // defined below (the serial table)
+ // Its own autorelease pool: mtl_sub_begin drains before it pushes the submission's pool, on the guest submit thread, whose implicit pool is never drained. The weak-table lookups and the residency-set removal
+ // autorelease the retired object, so whatever that thread drained (instead of the completion handler, which wins the race only when the CPU is idle) stayed alive for good: in Metroid Dread every
+@@ -587,6 +640,15 @@ static void defer_drain(void) { @autoreleasepool {
+         d->object = nil;
+     }
+ } }
++// Between submissions no feedback handler comes to drain the queue. A game that stops submitting out of focus (Ocarina of Time's main thread waits in oe::PopNotificationMessage) goes on mapping
++// its virtual pool on other threads: a run of about 10 MB was remade 70 times a second, each old buffer waited for a fence no submission would pass, and 770 MB a second piled up. The buffers
++// are zero-copy, but it was real: 6.7 GB of swap in 20 s, and past the working set the next commit is what the driver refuses, so focus came back to a game that stayed frozen. So a pool's buffer
++// retired with no submission open waits only for what was committed (mtl_pool_del), and the guard's timer drains. Any thread
++static void defer_idle(void) {
++    if (atomic_load(&g_done) < g_fence) return;   // a feedback handler is still to come
++    pthread_mutex_lock(&g_deferred_mu); NSUInteger n = g_deferred.count; pthread_mutex_unlock(&g_deferred_mu);
++    if (n) { defer_drain(); res_commit(); }
++}
+ 
+ // A profile list of shader keys the host asks the next shader build for (bf_want.tsv, dual_want.tsv): each key appended once to the file the environment names. A shader's key is
+ // its 16 hex digits, with or without the route suffix (NvShader keys are "<key>_b"), as dmsh_build.py reads the list
+@@ -634,6 +696,45 @@ static void want_note(want_list *w, const char *key) {
+ 
+ // DM_UDC_SELFTEST=1 (diagnostic, checks DontCare behavior on a real A19 device): private-storage Depth32Float_Stencil8 / RGBA8 (1952x900) are first cleared to write known values,
+ // then Load + DontCare without drawing, read back and compared pixel by pixel, printing one result line
++void front_gpu_memory_stop(unsigned long long used_mb, unsigned long long limit_mb);
++__attribute__((weak)) void front_gpu_memory_stop(unsigned long long used_mb, unsigned long long limit_mb) { (void)used_mb; (void)limit_mb; kill(getpid(), SIGTERM); }   // a windowless run and iOS: the host's graceful exit (hle_lifecycle.c)
++// The report and the front end's stop, once. A commit stuck in the driver holds the residency lock: then no report, as the stop matters more
++static void pool_unres_report(void);   // below the large pools
++static void guard_stop(uint64_t used) {
++    static _Atomic int once; if (atomic_exchange(&once, 1)) return;
++    MLOG("[RED] GPU memory guard: %llu MB, against Metal's working set of %llu MB (this guard stops at %llu MB; residency set %llu MB, GPU allocated %llu MB): stopping the game before the driver cannot wire more", (unsigned long long)(used >> 20),
++         (unsigned long long)(g_dev.recommendedMaxWorkingSetSize >> 20), (unsigned long long)(g_guard.stop >> 20), (unsigned long long)(atomic_load(&g_guard_set) >> 20), (unsigned long long)(g_dev.currentAllocatedSize >> 20));
++    int locked = 1; for (int i = 0; i < 50 && locked; i++) { locked = pthread_mutex_trylock(&g_res_mu) != 0; if (locked) usleep(2000); else pthread_mutex_unlock(&g_res_mu); }
++    if (locked) MLOG("[RED] GPU memory guard: the residency set's lock is held, a commit may be stuck in the driver: no report of what the set holds");
++    else res_top("[RED] GPU memory guard");
++    pool_unres_report();
++    front_gpu_memory_stop(used >> 20, g_guard.wall >> 20);
++}
++// The submit thread decides while it comes round (guard_act). Past the working set, or a second over the stop level, it does not
++static void guard_tick(void) {
++    static unsigned over;
++    defer_idle();
++    uint64_t used = guard_used(); int lv = guard_level(used);
++    if (lv) guard_raise(lv);
++    over = lv >= GUARD_STOP ? over + 1 : 0;
++    if (lv == GUARD_WALL || over >= GUARD_TICKS) guard_stop(used);
++}
++static void guard_init(void) {
++    { const char *d = getenv("DM_NVN_GUARD_DEVICE"); g_guard_dev = d && atoi(d); }
++    const char *e = getenv("DM_NVN_RES_LIMIT_MB"); uint64_t ws = g_dev.recommendedMaxWorkingSetSize, lim = e ? strtoull(e, NULL, 0) << 20 : 0;
++    if (!g_res) return;
++    if (ws && !(e && !lim)) { g_guard.wall = MAX(ws, lim); g_guard.stop = lim ? lim : ws / 100 * 95; g_guard.evict = g_guard.stop / 95 * 80;
++#if TARGET_OS_IPHONE
++        if (!lim) g_guard.stop = g_guard.wall = UINT64_MAX;
++#endif
++    }
++    static dispatch_source_t timer;
++    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
++    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), 100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
++    dispatch_source_set_event_handler(timer, ^{ guard_tick(); });
++    dispatch_resume(timer);
++    if (g_guard.stop) MLOG("GPU memory guard: lets go of what it can from %llu MB, stops the game at %llu MB (Metal's working set %llu MB)", (unsigned long long)(g_guard.evict >> 20), (unsigned long long)(g_guard.stop >> 20), (unsigned long long)(ws >> 20));
++}
+ static void udc_selftest(void) {
+     if (!getenv("DM_UDC_SELFTEST")) return;
+     id<MTLCommandQueue> q = [g_dev newCommandQueue];
+@@ -749,6 +850,7 @@ void mtl_init(void) {
+     dm_res_report_register(mtl_res_counts);
+     if (!g_nvn_deswz_gpu && getenv("DM_NVN_DESWZ_GPU") && atoi(getenv("DM_NVN_DESWZ_GPU"))) MLOG("[RED] GPU deswizzle init failed; swizzled textures fall back to the CPU");
+     MLOG("Metal device %s", g_dev.name.UTF8String);
++    guard_init();
+     udc_selftest();
+ }
+ 
+@@ -852,7 +954,7 @@ static void pool_res(int i) {
+ // pools' buffers do at shared pages; GPU addresses are not contiguous across them, so a lookup must say how far it reads. One that does not know (length 1: an indirect draw's index buffer, a raw storage
+ // address) gets BIG_UNKNOWN past its address. Raw global memory, whose pool table the shader walks by itself, takes the whole pool: big_full
+ enum { BIG_MIN = 512u << 20, BIG_S = 16u << 20, BIG_UNKNOWN = 64u << 20, BIG_MAX = 32 };
+-typedef struct { uintptr_t lo, hi, a, b; const void *mem; int *chunk, full; NSMutableArray *old; NSMutableArray *seg; uint64_t *segend; int nseg; } big_pool;   // seg: the pool table's own buffers over the pool, one per BIG_SEG (gmem_map_gpu, big_segments)   // chunk: stride → g_pools index + 1; full: the whole pool's entry + 1; old: buffers a longer chunk replaced, alive with the pool
++typedef struct { uintptr_t lo, hi, a, b; const void *mem; int *chunk, full; NSMutableArray *old; NSMutableArray *seg; uint64_t *segend; int nseg; uint8_t *segown; uintptr_t *segbase; int wide; int promote; } big_pool;   // wide: index + 1 of the whole-pool entry kept when the pool grew (mtl_pool_extend); promote: its whole-pool buffer is due at the next submission's start (big_promote)   // seg: the pool table's own buffers over the pool, one per BIG_SEG (gmem_map_gpu, big_segments)   // chunk: stride → g_pools index + 1; full: the whole pool's entry + 1; old: buffers a longer chunk replaced, alive with the pool
+ static big_pool g_big[BIG_MAX]; static int g_nbig;
+ static id<MTLBuffer> pool_buf(uintptr_t a, uintptr_t b);   // a pool's zero-copy buffer over [a, b), made over writable pages (beside the GPU-written storage spans below)
+ static int big_of(uint64_t addr) { for (int i = 0; i < g_nbig; i++) if (addr >= g_big[i].lo && addr < g_big[i].hi) return i; return -1; }
+@@ -899,19 +1001,34 @@ static int range_writable(uintptr_t a, uintptr_t b) {
+ // (MapVirtual, pool initialize) whose autorelease pool never drains, so every pool and sparse-run buffer stayed alive after its release, until the thread ended: PRAGMATA's hg29 kept 6033
+ // finalized pool buffers alive, 263 GB of GPU address space (a sparse run grown in 4 MB steps left a whole-run buffer behind at every step), and hg28's page fault was inside one of
+ // them (alive, out of the residency set). The functions that make entries therefore drain their own pool (t_sparse_safe 20)
+-static void mtl_pool_add_(const void *mem, uint64_t size);
+-void mtl_pool_add(const void *mem, uint64_t size) { @autoreleasepool { mtl_pool_add_(mem, size); } }
+-static void mtl_pool_add_(const void *mem, uint64_t size) {
++static void mtl_pool_add_(const void *mem, uint64_t size, int grown);
++static int big_new(big_pool *b, uintptr_t lo, uintptr_t hi, uintptr_t end, uint64_t unk);   // below (a large pool's entry)
++void mtl_pool_add(const void *mem, uint64_t size) { @autoreleasepool { mtl_pool_add_(mem, size, 0); } }
++// A sparse run that grew at its end and is added again (hle_nvn.c vrun_set, when mtl_pool_extend refused it as not a large pool): from BIG_GROW_MIN on it becomes a large pool in
++// chunks, so its next growth keeps its entry (mtl_pool_extend) and its whole-pool buffer comes at a submission's start (big_promote). As a plain pool every 4 MB it grew made a new buffer
++// over the whole run while the old one stayed resident until its submission completed: PRAGMATA's run at 0x7140000000 held six at once, 217 to 240 MB over the same pages (1.3 GB for
++// 240 MB, Mac at the iPhone 16 Pro's budget). DM_NVN_GROW_CHUNKS=1 (off by default): measured, it traded that for another overlap: a large pool's last pool-table segment is made again
++// at each growth (big_segments), 114 segment buffers (6.6 GB added to the set in 300 frames) and a peak of 6,682 MB where the plain form peaked at 5,135 MB (guard-phone-budget-2 / -4)
++enum { BIG_GROW_MIN = 64u << 20 };
++static uint64_t g_grow_chunked;   // runs made large pools for growing (BIG_GROW_MIN)
++void mtl_pool_add_grown(const void *mem, uint64_t size) { @autoreleasepool { mtl_pool_add_(mem, size, 1); } }
++static void mtl_pool_add_(const void *mem, uint64_t size, int grown) {
+     mtl_init();   // the change is recorded once the pool can be found (reg_bump below): a reader that sees the new generation sees the pool
+     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
+     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
+     static int chunks = -1; if (chunks < 0) { const char *e = getenv("DM_NVN_POOL_CHUNKS"); chunks = !e || atoi(e); }
+-    if (size >= BIG_MIN && chunks) {
++    static int grow = -1; if (grow < 0) { const char *e = getenv("DM_NVN_GROW_CHUNKS"); grow = e && atoi(e) > 0; }   // off by default: see below
++    int as_grown = grown && grow && size >= BIG_GROW_MIN && size < BIG_MIN;
++    if ((size >= BIG_MIN || as_grown) && chunks) {
+         pthread_mutex_lock(&g_mu); int k = g_nbig < BIG_MAX ? g_nbig : -1;
+         if (k >= 0) { int *ch = calloc(((b - a) >> 24) + 1, sizeof *ch); if (!ch) MDIE("pool chunk table"); g_big[g_nbig++] = (big_pool){lo, hi, a, b, mem, ch, 0, [NSMutableArray array], [NSMutableArray array], NULL, 0};
+-            g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1); g_pool_adds++; atomic_fetch_add(&g_big_n, 1); }
++            g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1); g_pool_adds++; atomic_fetch_add(&g_big_n, 1);
++            // a grown run starts with one buffer over all of it, as the plain pool it was had, as its whole-pool entry: in chunks from nothing, every lookup of unknown length made one
++            // reaching 64 MB past its address, and a 265 MB run held 1,145 MB of them before its whole-pool buffer came. Its next growth keeps this buffer for the old range (mtl_pool_extend)
++            if (as_grown) { int w = big_new(&g_big[k], a, hi, b, 0); if (w >= 0) g_big[k].full = w + 1; } }
+         pthread_mutex_unlock(&g_mu);
+-        if (k >= 0) { reg_bump(-1, REG_POOL); static int nl; if (nl++ < 8) MLOG("memory pool %p+%llu MB: in chunks, wired as far as lookups reach", mem, (unsigned long long)(size >> 20)); return; }
++        if (k >= 0) { reg_bump(-1, REG_POOL); if (as_grown) g_grow_chunked++;
++            static int nl; if (nl++ < 8) MLOG("memory pool %p+%llu MB: %s", mem, (unsigned long long)(size >> 20), as_grown ? "a sparse run that grows at its end: a large pool, one buffer over it until it grows again" : "in chunks, wired as far as lookups reach"); return; }
+     }
+     id<MTLBuffer> buf = pool_buf(a, b);
+     // Pokémon Legends: Z-A: twice on the Mac a small pool's buffer was refused although its pages were one read-write VM region, both times while another heavy job (a shader compile,
+@@ -940,12 +1057,24 @@ static void mtl_pool_add_(const void *mem, uint64_t size) {
+     reg_bump(-1, REG_POOL);
+ }
+ 
++// A pool-table segment takes the buffer of a lookup chunk that covers it (big_segments), instead of a no-copy buffer of its own over the same pages, both resident: on an 8 GB Mac
++// PRAGMATA's title load held 3,295 MB of shared buffers over 2,506 MB of distinct pages, its 65 MB segments beside the 85-102 MB lookup chunks, and the GPU memory guard stopped the
++// game. Segments are made when the pool table is first built, before most chunks, so each table build looks again at the segments with buffers of their own. The chunk keeps its
++// buffer: retiring the chunk clears the segments on it, made again at the next table build (g_pool_gen). DM_NVN_SEG_SHARE=0: segments keep buffers of their own. Caller holds g_mu
++static int sub_open(void);
++static uint64_t g_big_seg_taken, g_big_whole; static int g_big_wide_off;   // segments on a chunk's or the whole pool's buffer; pools turned into one buffer (big_lookup)
++static void big_chunk_retire(big_pool *b, id<MTLBuffer> ob) {
++    [g_keep removeObject:ob];
++    for (int q = 0; q < b->nseg; q++) if (!b->segown[q] && b->seg[(NSUInteger)q] == ob) { b->seg[(NSUInteger)q] = [NSNull null]; b->segend[q] = 0; atomic_fetch_add(&g_pool_gen, 1); }
++    defer_obj_at(ob, 0, g_fence + sub_open());   // no submission open (big_promote): none can reach it now that it left the table
++}
+ static void big_moved(int i) {   // caller holds g_mu: entry i has a new index
+     const pool_ent *e = &g_pools[i];
+     for (int k = 0; k < g_nbig; k++) { big_pool *b = &g_big[k]; if (b->mem != e->key) continue;
+-        if (e->unk == 0) b->full = i + 1; else b->chunk[(e->lo - b->a) >> 24] = i + 1;
++        if (e->unk == 0) b->full = i + 1; else if (e->hi - e->lo > BIG_S) b->wide = i + 1; else b->chunk[(e->lo - b->a) >> 24] = i + 1;
+         return; }
+ }
++static int sub_open(void);
+ void mtl_pool_del(const void *mem) {
+     reg_bump(-1, REG_POOL);
+     pthread_mutex_lock(&g_mu);
+@@ -956,7 +1085,7 @@ void mtl_pool_del(const void *mem) {
+     @autoreleasepool {
+     int bg = -1; for (int k = 0; k < g_nbig; k++) if (g_big[k].mem == mem) bg = k;
+     for (int i = 0; i < g_npool; i++)
+-        if (g_pools[i].key == mem) { id<MTLBuffer> b = g_pools[i].buf; [g_keep removeObject:b]; defer_obj_release(b); if (g_pools[i].res) g_pool_res_n--;
++        if (g_pools[i].key == mem) { id<MTLBuffer> b = g_pools[i].buf; [g_keep removeObject:b]; defer_obj_at(b, 0, g_fence + sub_open()); if (g_pools[i].res) g_pool_res_n--;   // no submission open: none can reach it now that it left the table (defer_idle)
+             if (!g_dead_pools) g_dead_pools = [NSHashTable weakObjectsHashTable];
+             [g_dead_pools addObject:b]; g_pools[i] = g_pools[--g_npool]; g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1);
+             if (i < g_npool) big_moved(i);   // the entry moved into this place
+@@ -964,8 +1093,8 @@ void mtl_pool_del(const void *mem) {
+             i--; }
+     if (bg >= 0) {
+         for (id<MTLBuffer> b in g_big[bg].old) defer_obj_release(b);
+-        for (id b in g_big[bg].seg) if (b != (id)[NSNull null]) defer_obj_release(b);
+-        free(g_big[bg].segend);
++        for (int q = 0; q < g_big[bg].nseg; q++) { id sb = g_big[bg].seg[(NSUInteger)q]; if (sb != (id)[NSNull null] && g_big[bg].segown[q]) defer_obj_release(sb); }   // one on a chunk's buffer went with the chunk above
++        free(g_big[bg].segend); free(g_big[bg].segown); free(g_big[bg].segbase);
+         free(g_big[bg].chunk); g_big[bg] = g_big[--g_nbig]; g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1); atomic_fetch_sub(&g_big_n, 1);
+     }
+     }
+@@ -1000,13 +1129,13 @@ static void big_drop_chunks(big_pool *b) {
+     int full = b->full - 1; if (full < 0) return;
+     for (int i = 0; i < g_npool; ) {
+         if (g_pools[i].key != b->mem || i == full) { i++; continue; }
+-        id<MTLBuffer> ob = g_pools[i].buf; [g_keep removeObject:ob]; defer_obj_release(ob); if (g_pools[i].res) g_pool_res_n--; g_big_retired++;
++        id<MTLBuffer> ob = g_pools[i].buf; big_chunk_retire(b, ob); if (g_pools[i].res) g_pool_res_n--; g_big_retired++;
+         g_pools[i] = g_pools[--g_npool]; g_pidx_ok = 0; g_plast = -1;
+         if (g_npool == full) full = i;   // the whole-pool entry moved into this place
+         if (i < g_npool) big_moved(i);
+     }
+-    memset(b->chunk, 0, (((b->b - b->a) >> 24) + 1) * sizeof *b->chunk); b->full = full + 1;
+-    for (id<MTLBuffer> o in b->old) defer_obj_release(o);
++    memset(b->chunk, 0, (((b->b - b->a) >> 24) + 1) * sizeof *b->chunk); b->full = full + 1; b->wide = 0;
++    for (id<MTLBuffer> o in b->old) defer_obj_at(o, 0, g_fence + sub_open());
+     [b->old removeAllObjects];
+     atomic_fetch_add(&g_pool_gen, 1); g_reg_gen++;
+ }
+@@ -1016,15 +1145,30 @@ static void big_drop_chunks(big_pool *b) {
+ // buffer over the same pages, 71 of them, 43 GB of residency in 300 frames (PRAGMATA). Caller holds g_mu
+ enum { BIG_SEG = 64u << 20, BIG_SEG_PAD = 1u << 20 };
+ static uint64_t g_big_seg_made;
++// DM_NVN_GMEM_RES=0 (diagnostic, after #1319): the raw global-memory table lists its pools without making them resident for it (neither a pool's buffer nor a large pool's own
++// segments); a pool comes into the set when a binding addresses it (pool_res). A raw-memory shader that reaches a pool no binding made resident then reads memory outside the set:
++// a GPU fault is what to look for. Measured for whether PRAGMATA fits the iPhone 16 Pro's budget: about 4.2 GB of its pools are resident only because the table lists them
++static int gmem_res(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_GMEM_RES"); v = !e || atoi(e); if (!v) MLOG("[RED] DM_NVN_GMEM_RES=0 (diagnostic): pools listed in the raw global-memory table are not made resident for it"); } return v; }
+ static void big_segments(big_pool *b) {
+     int need = (int)((b->b - b->a + BIG_SEG - 1) / BIG_SEG);
+-    if (need > b->nseg) { b->segend = realloc_or_die(b->segend, (size_t)need * sizeof *b->segend, "the large-pool segment table"); for (int k = b->nseg; k < need; k++) { b->segend[k] = 0; [b->seg addObject:[NSNull null]]; } b->nseg = need; }
++    if (need > b->nseg) { b->segend = realloc_or_die(b->segend, (size_t)need * sizeof *b->segend, "the large-pool segment table");
++        b->segown = realloc_or_die(b->segown, (size_t)need, "the large-pool segment table"); b->segbase = realloc_or_die(b->segbase, (size_t)need * sizeof *b->segbase, "the large-pool segment table");
++        for (int k = b->nseg; k < need; k++) { b->segend[k] = 0; b->segown[k] = 0; b->segbase[k] = 0; [b->seg addObject:[NSNull null]]; } b->nseg = need; }
++    static int share = -1; if (share < 0) { const char *e = getenv("DM_NVN_SEG_SHARE"); share = !e || atoi(e); }
+     for (int k = 0; k < need; k++) {
+         uintptr_t lo = b->a + (uintptr_t)k * BIG_SEG, hi = MIN(lo + BIG_SEG, b->b), end = MIN(hi + BIG_SEG_PAD, b->b);
+-        if (b->segend[k] >= end) continue;
+-        id<MTLBuffer> nb = nocopy_buf(lo, end, "pool-table segment"); if (!nb) continue;
+-        id ob = b->seg[(NSUInteger)k]; if (ob != (id)[NSNull null]) defer_obj_release(ob);
+-        b->seg[(NSUInteger)k] = nb; b->segend[k] = end; res_add(nb); g_big_seg_made++;
++        int stale = b->segend[k] < end;
++        if (!stale && !(share && b->segown[k])) continue;
++        id<MTLBuffer> nb = nil; uintptr_t nbase = lo, nend = end; int own = 1;
++        if (share) for (int i = 0; i < g_npool; i++) {   // a lookup chunk that covers the segment
++            const pool_ent *e = &g_pools[i]; if (e->key != b->mem || e->base > lo || e->base + e->buf.length < end) continue;   // a chunk, or the whole-pool entry
++            nb = e->buf; nbase = e->base; nend = e->base + e->buf.length; own = 0; break;
++        }
++        if (!nb && !stale) continue;   // its own buffer still covers it
++        if (!nb) { nb = nocopy_buf(lo, end, "pool-table segment"); if (!nb) continue; }
++        id ob = b->seg[(NSUInteger)k]; if (ob != (id)[NSNull null] && b->segown[k]) defer_obj_release(ob);
++        b->seg[(NSUInteger)k] = nb; b->segend[k] = nend; b->segbase[k] = nbase; b->segown[k] = (uint8_t)own; if (gmem_res()) res_add(nb);
++        if (own) g_big_seg_made++; else g_big_seg_taken++;
+     }
+ }
+ // A large pool's storage grew at its end (a sparse run joined by the mapping after it): the pool keeps its entry, chunks and table segments; lookups and the table reach the new part.
+@@ -1036,23 +1180,84 @@ int mtl_pool_extend(const void *mem, uint64_t size) {
+     size_t on = ((b->b - b->a) >> 24) + 1, nn = ((nb - b->a) >> 24) + 1;
+     if (nn > on) { b->chunk = realloc_or_die(b->chunk, nn * sizeof *b->chunk, "pool chunk table"); memset(b->chunk + on, 0, (nn - on) * sizeof *b->chunk); }
+     b->hi = hi; b->b = nb;
+-    if (b->full) { int f = b->full - 1; id<MTLBuffer> ob = g_pools[f].buf; [g_keep removeObject:ob]; defer_obj_release(ob); if (g_pools[f].res) g_pool_res_n--;   // an old whole-pool entry no longer covers it
++    if (b->full && !g_big_wide_off) { int f = b->full - 1; g_pools[f].unk = BIG_UNKNOWN; b->wide = f + 1; b->full = 0; }   // the old whole-pool buffer still serves the old range: no new buffer for each 4 MB a sparse run grows (PRAGMATA: 13 whole-pool buffers in one load, two at once over the same 700 MB)
++    if (b->full) { int f = b->full - 1; id<MTLBuffer> ob = g_pools[f].buf; big_chunk_retire(b, ob); if (g_pools[f].res) g_pool_res_n--;   // an old whole-pool entry no longer covers it
+         g_pools[f] = g_pools[--g_npool]; if (f < g_npool) big_moved(f); b->full = 0; }
+     g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1); g_reg_gen++; g_pool_extends++;
+     pthread_mutex_unlock(&g_mu); return 1;
+ }
++// For the GPU memory guard's stop report: Metal's allocated size counts every zero-copy pool buffer from its making, and a pool's buffer goes into the residency set only at its first
++// GPU use (pool_res), so what is made and not in the set is the gap between the two. g_mu is only tried: the report must not wait on a stuck holder
++static void pool_unres_report(void) {
++    if (pthread_mutex_trylock(&g_mu)) return;
++    uint64_t n = 0, by = 0, nb = 0, bb = 0;
++    for (int i = 0; i < g_npool; i++) { id<MTLBuffer> pb = g_pools[i].buf; if (!pb || g_pools[i].res) continue; n++; by += pb.length; int k = big_of(g_pools[i].lo); if (k >= 0 && g_big[k].mem == g_pools[i].key) { nb++; bb += pb.length; } }
++    pthread_mutex_unlock(&g_mu);
++    MLOG("[RED] GPU memory guard: memory pool buffers made but not in the residency set: %llu, %llu MB (large-pool chunks among them %llu, %llu MB)", (unsigned long long)n, (unsigned long long)(by >> 20), (unsigned long long)nb, (unsigned long long)(bb >> 20));
++}
++// The whole-pool buffer at a submission's start, not inside the lookup that found the chunks too many (DM_NVN_BIG_WHOLE_DEFER, default on; 0 = made in the lookup, as #1614 did).
++// Made in the lookup, it went into the residency set within the submission being encoded, whose commands and argument blocks already named the chunks, so the chunks had to stay
++// resident until that submission completed: for that while the set held the new buffer and the chunks over the same pages. PRAGMATA's 961 MB pool turning whole took the set from
++// 4,419 to 5,375 MB at a load (Mac, with the guard at the iPhone 16 Pro's 5,188 MB stop), the kind of commit that failed on the phone (IOGPU out of memory, Code 8). Here no
++// submission is open: once what was committed has completed (a wait, a few times a load at most), nothing can reach the chunks or the table's own segments, they leave the set,
++// and the new buffer goes in at its first lookup. A wait that times out leaves the pool in chunks until a later start. Submit thread, no lock held
++static _Atomic int g_big_promote;   // some pool has promote set
++static uint64_t g_big_promote_waits, g_big_promote_wait_ns, g_big_promote_late;   // waits for the committed work, their time, promotions put off as the wait timed out
++static int big_whole_defer(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_BIG_WHOLE_DEFER"); v = !e || atoi(e); } return v; }
++static int mtl_wait_at(uint64_t fence, uint64_t timeout_ns, int site);
++static pthread_mutex_t g_pool_upd_mu;   // defined below (vrun_set's update lock, taken before g_mu)
++static void big_promote(void) { @autoreleasepool {
++    if (!atomic_exchange(&g_big_promote, 0)) return;
++    uint64_t f = g_fence, t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int idle = g_done >= f;
++    if (!idle) { idle = mtl_wait_at(f, 1000000000ull, WS_DRAIN); g_big_promote_waits++; g_big_promote_wait_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; }
++    int made = 0;
++    pthread_mutex_lock(&g_pool_upd_mu); pthread_mutex_lock(&g_mu);
++    for (int k = 0; k < g_nbig; k++) { big_pool *b = &g_big[k]; if (!b->promote) continue;
++        if (!idle) { atomic_store(&g_big_promote, 1); g_big_promote_late++; continue; }   // at a later start
++        b->promote = 0; if (b->full) continue;
++        uint64_t held = 0; for (int q = 0; q < g_npool; q++) if (g_pools[q].key == b->mem && g_pools[q].unk) held += g_pools[q].buf.length;
++        int segs = 0; for (int q = 0; q < b->nseg; q++) if (b->segown[q] && b->seg[(NSUInteger)q] != (id)[NSNull null]) segs++;
++        int w = big_new(b, b->a, b->hi, b->b, 0); if (w < 0) continue;
++        b->full = w + 1; big_drop_chunks(b); g_big_whole++; made++;
++        static int share = -1; if (share < 0) { const char *e = getenv("DM_NVN_SEG_SHARE"); share = !e || atoi(e); }
++        if (share) for (int q = 0; q < b->nseg; q++) { id sb = b->seg[(NSUInteger)q];   // the table's own segments too: the next table build puts them on the new buffer (big_segments)
++            if (sb != (id)[NSNull null] && b->segown[q]) { defer_obj_at(sb, 0, g_fence); b->seg[(NSUInteger)q] = [NSNull null]; b->segend[q] = 0; b->segown[q] = 0; } }
++        atomic_fetch_add(&g_pool_gen, 1);
++        static int nl; if (nl++ < 8) MLOG("memory pool %p+%llu MB: one buffer over the whole pool at a submission's start, as its chunks (%llu MB) and %d own table segments came to more; the GPU wait before it %.1f ms",
++                                          b->mem, (unsigned long long)((b->b - b->a) >> 20), (unsigned long long)(held >> 20), segs, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6); }
++    pthread_mutex_unlock(&g_mu); pthread_mutex_unlock(&g_pool_upd_mu);
++    if (made) defer_drain();   // out of the residency set before the new buffer's first commit (pool_res)
++} }
+ static int big_lookup(big_pool *b, uint64_t addr, uint64_t len) {
+     if (addr + len > b->hi) return -1;
+     if (b->full) return b->full - 1;
+     uintptr_t k = (addr - b->a) >> 24, lo = b->a + (k << 24);
+     uint64_t want = len > 1 ? len : BIG_UNKNOWN; uintptr_t end = (addr + want + BIG_S - 1) & ~(uintptr_t)(BIG_S - 1); end += BIG_S; if (end > b->b || end < lo) end = b->b;
++    if (b->wide) { const pool_ent *w = &g_pools[b->wide - 1]; if (addr >= w->lo && addr < w->hi && w->end >= addr + want) return b->wide - 1; }
+     int i = b->chunk[k] - 1;
+     uintptr_t have = i >= 0 ? g_pools[i].end : 0;
+     if (i >= 0 && (have >= b->hi || have >= addr + want)) return i;
++    // When this pool's chunks and its own table segments would hold more than the pool itself, one buffer over the whole pool takes their place (big_drop_chunks), and the table's
++    // segments take it too (big_segments): the lookups of unknown length (BIG_UNKNOWN) made chunks over the same pages, lengthened in steps, each one resident. On an 8 GB Mac
++    // PRAGMATA's opening load held 5,501 MB of shared buffers over 2,738 MB of distinct pages, and the GPU memory guard stopped the game. DM_NVN_BIG_WHOLE=0: chunks only
++    static int whole = -1; if (whole < 0) { const char *e = getenv("DM_NVN_BIG_WHOLE"); whole = !e || atoi(e); }
++    if (whole) {
++        uint64_t held = end - lo;
++        for (int q = 0; q < g_npool; q++) if (g_pools[q].key == b->mem && g_pools[q].unk) held += g_pools[q].buf.length;
++        for (int q = 0; q < b->nseg; q++) if (b->segown[q] && b->seg[(NSUInteger)q] != (id)[NSNull null]) held += ((id<MTLBuffer>)b->seg[(NSUInteger)q]).length;
++        if (held > (b->wide ? (b->b - b->a) / 2 * 3 : b->b - b->a) && big_whole_defer()) {   // due at the next submission's start: this lookup takes a chunk as before
++            if (!b->promote) { b->promote = 1; atomic_store(&g_big_promote, 1); }
++        } else if (held > (b->wide ? (b->b - b->a) / 2 * 3 : b->b - b->a)) {   // with a wide entry, only once the pool has grown well past it
++            int f = big_new(b, b->a, b->hi, b->b, 0);
++            if (f >= 0) { b->full = f + 1; big_drop_chunks(b); g_big_whole++;
++                static int nl; if (nl++ < 8) MLOG("memory pool %p+%llu MB: one buffer over the whole pool, as its chunks and segments would hold %llu MB", b->mem, (unsigned long long)((b->b - b->a) >> 20), (unsigned long long)(held >> 20));
++                return b->full - 1; }
++        }
++    }
+     int n = big_new(b, lo, lo + BIG_S, end, end >= b->b ? 1 : BIG_UNKNOWN); if (n < 0) return -1;
+     if (i >= 0) {   // lengthened: the shorter chunk goes through deferred release (out of the residency set once the work encoded with it has completed; argument blocks holding its
+         // address are rebuilt, g_reg_gen). It used to stay resident until the pool went: PRAGMATA's opening load stacked such buffers over the same pages (10.4 GB in the set)
+-        id<MTLBuffer> ob = g_pools[i].buf; [g_keep removeObject:ob]; defer_obj_release(ob); g_reg_gen++; g_big_retired++; g_pools[n].res = 0; if (g_pools[i].res) g_pool_res_n--;
++        id<MTLBuffer> ob = g_pools[i].buf; big_chunk_retire(b, ob); g_reg_gen++; g_big_retired++; g_pools[n].res = 0; if (g_pools[i].res) g_pool_res_n--;
+         g_pools[i] = g_pools[n]; g_npool--; n = i;
+     }
+     b->chunk[k] = n + 1;
+@@ -1491,6 +1696,7 @@ static int pend_read(uint64_t a, uint64_t n, void *out, int *kind) {
+ static void zskip_clear(void);
+ static int tbdr_on(void);
+ static id g_cb;
++static int sub_open(void) { return g_cb != nil; }   // a submission is being recorded (mtl_pool_del)
+ static id<MTL4ComputeCommandEncoder> g_blit;
+ // Buffer operations may use distinct Metal GPU addresses for one allocation
+ // (overlapping pools or sparse mappings). Their encoder barriers need alias cache visibility.
+@@ -1624,6 +1830,7 @@ static void sub_begin(int resume, mtl_submit_alloc *owner) {   // resume (DM_NVN
+     if (!resume) { g_rc_npend = 0; g_rc_skip = 0; }
+     sub_cut_begin();
+     defer_drain();
++    big_promote();   // a large pool's whole-pool buffer, with nothing of the new submission encoded yet
+     defer_reset();
+     mtl_prepare(); // done by then in the submit entry; the replay tool (nvn_replay) reaches it here
+     warm_claim();
+@@ -3002,7 +3209,7 @@ uint64_t mtl_sub_commit(void) {
+         gpu_tag_done(gpu_f, cb.GPUStartTime, cb.GPUEndTime);
+         if (ws_on()) ws_fb(fence, cb.GPUEndTime);
+         uint64_t c0 = 0, c1 = 0; if (seg_ts()) { c0 = gpu_s_guest_ns(cb.GPUStartTime); c1 = gpu_s_guest_ns(cb.GPUEndTime); }
+-        if (cb.error) { atomic_store(&g_last_commit_error, 1); res_top_once(cb.error); static int n, nv; int victim = [cb.error.description containsString:@"InnocentVictim"]; if (victim ? nv++ < 1 : n++ < 8) MLOG("[RED] command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime); if (!victim) { MLOG("[RED] state of the failed submission fence=%llu: %s", (unsigned long long)fence, cctx.UTF8String); if (n <= 8) wk_dump(fence); { static _Atomic int bc; if (!atomic_exchange(&bc, 1)) { pool_dump(fence); csp_dump(fence); fr_dump_async("cberr"); } } }   /* the first guilty error: where the pools sit (DM_NVN_POOLDUMP) and the dispatch in flight (DM_NVN_BREADCRUMB) */ MLOG("[RED] command buffer execution error: %s", cb.error.localizedDescription.UTF8String); }
++        if (cb.error) { atomic_store(&g_last_commit_error, 1); res_top_once(cb.error); static int n, nv; int victim = [cb.error.description containsString:@"InnocentVictim"]; if (victim ? nv++ < 1 : n++ < 8) MLOG("[RED] command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime); if (victim) { static _Atomic int recovery_dumped; const char *capture = getenv("DM_NVN_CAPTURE_RECOVERY"); if (capture && atoi(capture) && !atomic_exchange(&recovery_dumped, 1)) { MLOG("GPU recovery snapshot (victim submission, not proof of the guilty workload) fence=%llu: %s", (unsigned long long)fence, cctx.UTF8String); fr_dump_async("recovery"); } } if (!victim) { MLOG("[RED] state of the failed submission fence=%llu: %s", (unsigned long long)fence, cctx.UTF8String); if (n <= 8) wk_dump(fence); { static _Atomic int bc; if (!atomic_exchange(&bc, 1)) { pool_dump(fence); csp_dump(fence); fr_dump_async("cberr"); } } }   /* the first guilty error: where the pools sit (DM_NVN_POOLDUMP) and the dispatch in flight (DM_NVN_BREADCRUMB) */ MLOG("[RED] command buffer execution error: %s", cb.error.localizedDescription.UTF8String); }
+         char where[64]; snprintf(where, sizeof where, "fence %llu, its last command buffer", (unsigned long long)fence); cbs_feedback(cbs, cb.error, where);
+         gpu_lost_check(lost_test ? gpu_lost_test_error() : cb.error, "submission");
+         lcap_check(fence, "completed");
+@@ -3024,6 +3231,7 @@ uint64_t mtl_sub_commit(void) {
+     g_cb = nil;
+     g_commit_blocks = nil;
+     objc_autoreleasePoolPop(g_sub_pool); g_sub_pool = NULL;
++    if (atomic_load_explicit(&g_guard_lv, memory_order_relaxed)) guard_act(fence);
+     return fence;
+ }
+ 
+@@ -3311,6 +3519,18 @@ void mtl_alias_drop_pool(const void *pool) {
+ // every texture ID down the slow path and made the next walk build the 33,025-entry table whole. Caller holds g_smu
+ enum { ALIAS_IDLE = 16 };
+ static uint64_t g_alias_taken;   // shared textures evicted when another texture took over their storage (for the memory report)
++static uint64_t g_alias_idle;   // shared textures let go for being idle by the GPU memory guard (for the memory report)
++// These entries leave the sharing table and their textures are retired (defer_obj_release; one a serial or finalized object still holds stays resident through g_retire_held). Caller holds g_smu
++static void alias_let_go(const alias_key *ks, uint32_t n) {
++    for (uint32_t j = 0; j < n; j++) {
++        void *old = nvn_hm_del(&g_alias, &ks[j]);
++        if (!old) continue;
++        nvn_hm_del(&g_alias_seen, &ks[j]);
++        id o = CFBridgingRelease(old);
++        if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
++        defer_obj_release(o);
++    }
++}
+ static void alias_take_over(const alias_key *nk) {
+     nvn_texlayout L; nvn_tex_layout(&nk->d, &L);
+     if (!L.size) return;
+@@ -3325,14 +3545,7 @@ static void alias_take_over(const alias_key *nk) {
+         if (k.off + (int64_t)kl.size <= lo || (seen && g_fence + 1 - seen < ALIAS_IDLE) || serial_table_holds(g_alias.vals[i])) continue;
+         ks[n++] = k;
+     }
+-    for (uint32_t j = 0; j < n; j++) {
+-        void *old = nvn_hm_del(&g_alias, &ks[j]);
+-        if (!old) continue;
+-        nvn_hm_del(&g_alias_seen, &ks[j]);
+-        id o = CFBridgingRelease(old);
+-        if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
+-        defer_obj_release(o);
+-    }
++    alias_let_go(ks, n);
+     if (n) { ser_note(0); g_alias_taken += n; }
+ }
+ static __unsafe_unretained id serial_get(uint64_t k) { pthread_mutex_lock(&g_smu); __unsafe_unretained id o = hm_get_id(&g_by_serial, &k); pthread_mutex_unlock(&g_smu); return o; }
+@@ -3502,7 +3715,7 @@ static void pkg_absorb_take(NvPkg *pk, const tex_t *t) {
+ static int dev_atomic64(void) { static int v = -1; if (v < 0 && g_dev) v = [g_dev supportsFamily:MTLGPUFamilyApple9] ? 1 : 0; return v > 0; }
+ static inline int pf_atomic(MTLPixelFormat pf) { return pf_r32i(pf) || (pf == MTLPixelFormatRG32Uint && dev_atomic64()); }
+ static MTLTextureUsage img_usage(const tex_t *t, MTLPixelFormat pf) {
+-    if (!(t->d.flags & NVN_TEXTURE_FLAGS_IMAGE)) return 0;
++    if (!(t->d.flags & NVN_TEXTURE_FLAGS_IMAGE) || fmt_compressed(t->d.format)) return 0;   // compressed images are read-only: Metal shaders cannot write block-compressed formats; block encoders write uncompressed aliases (#1418)
+     return MTLTextureUsageShaderWrite | (pf_atomic(pf) ? MTLTextureUsageShaderAtomic : 0);
+ }
+ // Metal leaves MTLTextureUsageShaderAtomic out of a texture's usage property (0x3 for a texture made with 0x23), so it cannot be read back: every shader-writable R32Uint / R32Sint
+@@ -3992,13 +4205,42 @@ static void cstg_put(id<MTLBuffer> b) {   // an upload batch that used b has com
+     return b;
+ }
+ static int cstg_owned(id o) { os_unfair_lock_lock(&g_cstg_lk); int r = g_cstg_own && [g_cstg_own containsObject:o]; os_unfair_lock_unlock(&g_cstg_lk); return r; }
++// Optional compressed-texture quality reduction (#1319): omit 1..3 finest
++// levels of CPU-written 2D / array / cube mip chains meeting the pixel threshold.
++// Keep at least one level. Uploads retain the original coarser mip contents;
++// views, sparse clamps and copies translate guest levels to the remaining host
++// levels. Render targets and shader-written textures keep their storage. This
++// trades close-up texture detail for less texture storage; it is off by default.
++static unsigned mip_skip_px(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_TEX_MIP_SKIP"); v = e ? atoi(e) : 0; if (v == 1) v = 512; if (v < 0) v = 0; if (v) MLOG("DM_NVN_TEX_MIP_SKIP: compressed CPU-written textures of %d pixels and more are made without their configured finest mip levels", v); } return (unsigned)v; }
++static unsigned mip_skip_levels(void) { static unsigned n; if (!n) { const char *e = getenv("DM_NVN_TEX_MIP_LEVELS"); int v = e ? atoi(e) : 1; n = (unsigned)MAX(1, MIN(v, 3)); } return n; }
++static unsigned mip_skip(const tex_t *t, MTLTextureDescriptor *d) {
++    unsigned px = mip_skip_px();
++    if (!px || !fmt_compressed(t->d.format) || (d.usage & MTLTextureUsageShaderWrite) || d.mipmapLevelCount < 2) return 0;
++    if (t->d.target != 1 && t->d.target != 4 && t->d.target != 8 && t->d.target != 9) return 0;
++    return MIN(d.width, d.height) >= px ? MIN(mip_skip_levels(), (unsigned)d.mipmapLevelCount - 1) : 0;
++}
++// How many finest levels a host texture of t lacks (DM_NVN_TEX_MIP_SKIP): the levels by which its width falls short of the guest's (3D textures are never skipped)
++static unsigned tex_mip_skipped(const tex_t *t, id<MTLTexture> m) {
++    unsigned px = mip_skip_px();
++    if (!px || !t || !m || !fmt_compressed(t->d.format) || t->d.levels < 2 || MIN(t->d.width, t->d.height) < px) return 0;
++    if (t->d.target != 1 && t->d.target != 4 && t->d.target != 8 && t->d.target != 9) return 0;
++    for (unsigned k = 1; k <= MIN(mip_skip_levels(), t->d.levels - 1); k++)
++        if (m.width == MAX(t->d.width >> k, 1u) && m.height == MAX(t->d.height >> k, 1u) && m.mipmapLevelCount == t->d.levels - k) return k;
++    return 0;
++}
++// A copy's guest level as the host texture's (tex_mip_skipped): 0 when the host lacks that level
++static int lv_host(const tex_t *t, id<MTLTexture> m, unsigned *level) { unsigned k = tex_mip_skipped(t, m); if (*level < k) return 0; *level -= k; return 1; }
+ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture> reuse, MTLTextureUsage keep) {
++    // Opt-in upload timing: distinguish sparse page protection/gathering from CPU deswizzle and upload-queue waits. No synchronization or resource policy changes.
++    cp_stamp up_prof = cp_begin(); uint64_t up_alloc_ns = 0, up_protect = 0, up_gather = 0, up_stage_ns = 0, up_copy = 0;
+     MTLTextureDescriptor *d = tex_desc(t, 1);
+     if (!d) return nil;
++    unsigned sk = stamp ? mip_skip(t, d) : 0;   // levels the host texture leaves out (mip_skip): the guest's level l + sk is its level l
++    if (sk) { d.width = MAX(d.width >> sk, 1u); d.height = MAX(d.height >> sk, 1u); d.mipmapLevelCount -= sk; static uint64_t n; n++; if (n <= 3 || !(n % 2000)) MLOG("DM_NVN_TEX_MIP_SKIP: %llu textures made without %u finest levels (ser=%llu %ux%u format %#x)", (unsigned long long)n, sk, (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format); }
+     d.usage |= keep & (MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView);
+     int rb_shift = rb_packed_shift(t->d.format);   // the RGB565 family is repacked into Metal's order on the CPU (rb_packed_shift)
+     int linear = (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0;   // linear storage no view could take (linear_fit): its rows are copied on the CPU
+-    int direct = !linear && !rb_shift && stamp && direct_upload_on() && g_nvn_deswz_gpu && !(t->pool && nvn_sparse_pool(t->pool)) && nvn_deswz_gpu_direct_supported(&t->d);
++    int direct = !linear && !sk && !rb_shift && stamp && direct_upload_on() && g_nvn_deswz_gpu && !(t->pool && nvn_sparse_pool(t->pool)) && nvn_deswz_gpu_direct_supported(&t->d);
+     if (direct) d.usage |= MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView;
+     id<MTLTexture> mt = reuse && reuse.pixelFormat == d.pixelFormat && reuse.width == d.width && reuse.height == d.height && reuse.mipmapLevelCount == d.mipmapLevelCount && reuse.textureType == d.textureType
+                         && (reuse.usage & d.usage) == d.usage && (!mtl_tgtfix_on() || (reuse.arrayLength == d.arrayLength && reuse.depth == d.depth))   // a 2D array / 3D texture of other layers or depth is another shape
+@@ -4011,13 +4253,15 @@ static void cstg_put(id<MTLBuffer> b) {   // an upload batch that used b has com
+     cc_label(mt, t);
+     res_add(mt);   // Both first upload and re-upload register residency here (Metal 4 does not make resources resident automatically; a missed registration = GPU address page fault)
+     int sparse = t->pool && nvn_sparse_pool(t->pool);
++    if (up_prof.wall) up_alloc_ns = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+     if (stamp) {   // no stamp: a one-time upload of content the CPU will not change (tex_init_fill), with no write tracking
+         *stamp = nvn_dirty_now();
+         if (sparse) nvn_sparse_protect(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size); else nvn_dirty_protect(t->mem, t->L.size); }
++    if (up_prof.wall) up_protect = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
+     unsigned layers = (t->d.target == 4 || t->d.target == 9) ? t->d.depth : t->d.target == 8 ? 6 : t->d.target == 3 ? t->d.height : 1;   // a cube array's depth counts layer-faces (tex_desc)
+     size_t total = 0;
+-    for (unsigned l = 0; l < d.mipmapLevelCount; l++) {
++    for (unsigned l = sk; l < d.mipmapLevelCount + sk; l++) {   // sk: the finest levels the host texture lacks (DM_NVN_TEX_MIP_SKIP)
+         uint32_t w = MAX(t->d.width >> l, 1u), h = tex_lh(t, l), z = t->d.target == 2 ? MAX(t->d.depth >> l, 1u) : 1;   // a 1D array: one row per layer (it was its NVN height in layers: 64 copies of 64 rows into one-row slices)
+         total += (size_t)((w + bw - 1) / bw) * bpb * ((h + bh - 1) / bh) * z * layers;
+     }
+@@ -4053,13 +4297,13 @@ static void cstg_put(id<MTLBuffer> b) {   // an upload batch that used b has com
+         id<MTLBuffer> stg = up_alloc(total ? total : 16, &stg_off);
+         if (upsrc) { uint64_t mo2; id<MTLBuffer> u2 = up_big_src((uint64_t)t->mem, t->L.size, &mo2); if (u2) { upsrc = u2; mb = (__bridge void *)u2; mo = mo2; } }   // up_alloc may have flushed the batch that held the first one
+         size_t off = 0; int enc_ok = g_up_ce != nil, nb0 = g_nup_blits, dz_skip = 0;   // dz_skip: a job the bounds check refused: this upload is skipped (no CPU fallback: the same bad range)
+-        for (unsigned l = 0; enc_ok && l < d.mipmapLevelCount; l++) {
++        for (unsigned l = sk; enc_ok && l < d.mipmapLevelCount + sk; l++) {
+             uint32_t w = MAX(t->d.width >> l, 1u), h = tex_lh(t, l), z = t->d.target == 2 ? MAX(t->d.depth >> l, 1u) : 1;
+             size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, rows = (h + bh - 1) / bh;
+             for (unsigned y = 0; y < layers; y++) {
+                 size_t poff; id<MTLBuffer> params = up_param_alloc(&poff);   // Metal 4 has no setBytes: the parameter block of each deswizzle is cut from a shared block (no new GPU buffer each time)
+                 { int rc = nvn_deswz_gpu_encode_m4(g_up_ce, g_up_ct, params, poff, (__bridge id<MTLBuffer>)mb, mo, &t->d, l, y, stg, stg_off + off, pitch); if (rc == -2) { enc_ok = 0; dz_skip = 1; break; } if (rc) { enc_ok = 0; break; } }
+-                up_blit_add(stg, stg_off + off, pitch, pitch * rows, MTLSizeMake(w, h, z), mt, y, l);
++                up_blit_add(stg, stg_off + off, pitch, pitch * rows, MTLSizeMake(w, h, z), mt, y, l - sk);
+                 off += pitch * rows * z;
+             }
+         }
+@@ -4080,12 +4324,16 @@ static void cstg_put(id<MTLBuffer> b) {   // an upload batch that used b has com
+         if (!(part = malloc(t->L.size ? t->L.size : 1))) MDIE("sparse texture copy of %llu bytes failed", (unsigned long long)t->L.size);
+         nvn_sparse_copy(t->pool, part, (uint64_t)(uintptr_t)t->mem, t->L.size); src = part;
+     }
++    if (up_prof.wall) up_gather = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+     id<MTLBuffer> stg = cstg_get(total ? total : 16);   // pooled, bounded (may flush and wait for earlier upload batches)
++    uint64_t up_cstg_ns = up_prof.wall ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+     up_begin();
++    uint64_t up_begin_ns = up_prof.wall ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
+     res_add(stg); [g_up_keep addObject:stg];
++    if (up_prof.wall) up_stage_ns = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+     size_t off = 0;
+     int zb = zblock_on() && t->d.format >= 0x79 && t->d.format <= 0x94; if (zb) { g_zb_ser = t->serial; g_zb_n = (int)MIN(d.mipmapLevelCount, 16u); memset(g_zb, 0, sizeof g_zb); memset(g_zb_tot, 0, sizeof g_zb_tot); }
+-    for (unsigned l = 0; l < d.mipmapLevelCount; l++) {
++    for (unsigned l = sk; l < d.mipmapLevelCount + sk; l++) {   // sk: the finest levels the host texture lacks (DM_NVN_TEX_MIP_SKIP)
+         uint32_t w = MAX(t->d.width >> l, 1u), h = tex_lh(t, l), z = t->d.target == 2 ? MAX(t->d.depth >> l, 1u) : 1;
+         size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, rows = (h + bh - 1) / bh;
+         for (unsigned y = 0; y < layers; y++) {
+@@ -4095,15 +4343,25 @@ static void cstg_put(id<MTLBuffer> b) {   // an upload batch that used b has com
+                 for (size_t r = 0; r < rows; r++) memcpy((uint8_t *)stg.contents + off + r * pitch, src + r * srow, pitch);
+             } else if (nvn_deswizzle(&t->d, l, y, src, (uint8_t *)stg.contents + off, pitch)) { RED_ONCE(9, "deswizzle failed format %#x target %d", t->d.format, t->d.target); break; }
+             if (rb_shift) rb_swap_rows((uint8_t *)stg.contents + off, pitch, rows, z, pitch, pitch * rows, rb_shift);
+-            if (zb && l < 16) { const uint64_t *q = (const uint64_t *)((const uint8_t *)stg.contents + off); size_t nb = pitch * rows * z / 16;
+-                for (size_t i = 0; i < nb; i++) g_zb[l] += !(q[2 * i] | q[2 * i + 1]);
+-                g_zb_tot[l] += (uint32_t)nb; }
+-            up_blit_add(stg, off, pitch, pitch * rows, MTLSizeMake(w, h, z), mt, y, l);
++            if (zb && l - sk < 16) { const uint64_t *q = (const uint64_t *)((const uint8_t *)stg.contents + off); size_t nb = pitch * rows * z / 16;
++                for (size_t i = 0; i < nb; i++) g_zb[l - sk] += !(q[2 * i] | q[2 * i + 1]);
++                g_zb_tot[l - sk] += (uint32_t)nb; }
++            up_blit_add(stg, off, pitch, pitch * rows, MTLSizeMake(w, h, z), mt, y, l - sk);
+             off += pitch * rows * z;
+         }
+     }
+     free(part);
++    if (up_prof.wall) up_copy = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+     up_flush();
++    if (up_prof.wall) {
++        uint64_t end = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++        if (end - up_prof.wall >= 50000000ull) MLOG("[upload-waits] ser=%llu staging acquisition %.2f, upload-slot begin %.2f, residency/register %.2f ms", (unsigned long long)t->serial,
++            (up_cstg_ns-up_gather)/1e6, (up_begin_ns-up_cstg_ns)/1e6, (up_stage_ns-up_begin_ns)/1e6);
++        if (end - up_prof.wall >= 50000000ull) MLOG("[upload-prof] ser=%llu %ux%u sparse=%d bytes=%llu: alloc %.2f protect %.2f gather/setup %.2f staging/wait %.2f deswizzle/encode %.2f flush %.2f ms; total CPU %.2f wall %.2f ms",
++            (unsigned long long)t->serial, t->d.width, t->d.height, sparse, (unsigned long long)t->L.size,
++            (up_alloc_ns-up_prof.wall)/1e6, (up_protect-up_alloc_ns)/1e6, (up_gather-up_protect)/1e6, (up_stage_ns-up_gather)/1e6, (up_copy-up_stage_ns)/1e6, (end-up_copy)/1e6,
++            (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-up_prof.cpu)/1e6, (end-up_prof.wall)/1e6);
++    }
+     return mt;
+ }
+ // ---------- Placement sparse textures ----------
+@@ -4954,13 +5212,15 @@ static void cpu_unc_drop(void) {
+ // The translator drops TEX's LOD clamp and residency predicate, so Monster Hunter Rise's streamed textures were sampled at levels it had not mapped yet; those read 0, which ASTC
+ // decodes as its error colour (magenta clothes on the title screen). Single-layer 2D textures only; the view follows each upload, as the mappings change only with one
+ static void sparse_view(NvPkg *pk, const tex_t *t) {
+-    unsigned n = (unsigned)pk->tex.mipmapLevelCount, r = n;
++    // r walks the guest's levels; the host texture lacks the k finest (DM_NVN_TEX_MIP_SKIP), so its view starts at r - k
++    unsigned k = tex_mip_skipped(t, pk->tex), n = (unsigned)pk->tex.mipmapLevelCount + k, r = n;
+     if (t->d.target == NVN_TEXTURE_TARGET_2D && n > 1)
+         while (r > 0) { uint64_t lo = nvn_tex_level_offset(&t->d, r - 1), hi = r < n ? nvn_tex_level_offset(&t->d, r) : t->L.size;
+             if (!nvn_sparse_mapped(t->pool, (uint64_t)(uintptr_t)t->mem + lo, hi - lo)) break;
+             r--; }
+     else r = 0;
+     if (r == n) r = n - 1;   // nothing mapped: the smallest level (reads 0)
++    r = r > k ? r - k : 0; n -= k;
+     if (pk->view) defer_obj_unref(pk->view);   // a view shares its texture's allocation: drop only the reference, the residency set keeps the texture
+     pk->view = r ? [pk->tex newTextureViewWithPixelFormat:pk->tex.pixelFormat textureType:pk->tex.textureType levels:NSMakeRange(r, n - r) slices:NSMakeRange(0, 1)] : nil;
+     if (r != (unsigned)pk->vbase) { static int nl; if (nl++ < 6) MLOG("sparse texture ser=%llu %ux%u: sampled from level %u of %u (finer levels not mapped)", (unsigned long long)t->serial, t->d.width, t->d.height, r, n); }
+@@ -5235,12 +5495,12 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+ #if TARGET_OS_IPHONE
+     snprintf(avail, sizeof avail, "%llu MB", (unsigned long long)(os_proc_available_memory() >> 20));
+ #endif
+-    MLOG("memory up to frame %llu: resident %llu MB, GPU allocated %llu MB, deferred-release queue %lu, residency set %lu, serial objects %u, memory pools %d (resident %d; peak %d / tracking table capacity %d; freed but alive %lu, %llu MB), shared textures %u (%u of them unreferenced; evicted with pools %llu, on storage takeover %llu in total), texture re-uploads %llu in total, per-frame arena blocks created %llu in total, finalized textures still referenced %u (small table, %llu put in total), retired but held by a serial %u; headroom to the system memory limit %s", frame, rss_mb, gpu, nd, nr, ns, live, pres, peak, cap, dead_n, dead_mb, ashared, aorph, (unsigned long long)g_alias_evicted, (unsigned long long)g_alias_taken, (unsigned long long)g_pkg_reuploads, (unsigned long long)g_arena_made, nghost, (unsigned long long)ghost_puts, nwait, avail);
++    MLOG("memory up to frame %llu: resident %llu MB, GPU allocated %llu MB, deferred-release queue %lu, residency set %lu, serial objects %u, memory pools %d (resident %d; peak %d / tracking table capacity %d; freed but alive %lu, %llu MB), shared textures %u (%u of them unreferenced; evicted with pools %llu, on storage takeover %llu, idle %llu in total), texture re-uploads %llu in total, per-frame arena blocks created %llu in total, finalized textures still referenced %u (small table, %llu put in total), retired but held by a serial %u; headroom to the system memory limit %s", frame, rss_mb, gpu, nd, nr, ns, live, pres, peak, cap, dead_n, dead_mb, ashared, aorph, (unsigned long long)g_alias_evicted, (unsigned long long)g_alias_taken, (unsigned long long)g_alias_idle, (unsigned long long)g_pkg_reuploads, (unsigned long long)g_arena_made, nghost, (unsigned long long)ghost_puts, nwait, avail);
+     uint64_t dq_n = 0, dq_b = 0; pthread_mutex_lock(&g_deferred_mu); for (NvDeferredRelease *d in g_deferred) { dq_n++; id o = d->object; if ([o respondsToSelector:@selector(allocatedSize)]) dq_b += [(id<MTLAllocation>)o allocatedSize]; } pthread_mutex_unlock(&g_deferred_mu);
+     MLOG("memory safety up to frame %llu: deferred releases waiting %llu (%llu MB); re-uploads that waited for their spare %llu (%llu still made a new texture); CPU staging pooled %llu MB, reused %llu, waited %llu",
+          frame, (unsigned long long)dq_n, (unsigned long long)(dq_b >> 20), (unsigned long long)g_reup_waited, (unsigned long long)g_reup_new, (unsigned long long)(g_cstg_free_bytes >> 20), (unsigned long long)g_cstg_reused, (unsigned long long)g_cstg_waits);
+-    MLOG("memory safety up to frame %llu: residency set %lld MB (peak %lld MB); zero-copy buffers made %llu, refused %llu (DM_NVN_SPARSE_SAFE), over write-protected pages made writable first %llu; large-pool chunk buffers retired %llu, large pools extended in place %llu, pool-table segments made %llu; system wired %llu MB",
+-         frame, (long long)(g_res_bytes >> 20), (long long)(g_res_bytes_peak >> 20), (unsigned long long)atomic_load(&g_nc_made), (unsigned long long)atomic_load(&g_nc_refused), (unsigned long long)atomic_load(&g_nc_unprot), (unsigned long long)g_big_retired, (unsigned long long)g_pool_extends, (unsigned long long)g_big_seg_made, (unsigned long long)(sys_wired_bytes() >> 20));
++    MLOG("memory safety up to frame %llu: residency set %lld MB (peak %lld MB); zero-copy buffers made %llu, refused %llu (DM_NVN_SPARSE_SAFE), over write-protected pages made writable first %llu; large-pool chunk buffers retired %llu, large pools extended in place %llu, pool-table segments made %llu (on lookup chunks %llu), large pools made one buffer %llu; system wired %llu MB",
++         frame, (long long)(g_res_bytes >> 20), (long long)(g_res_bytes_peak >> 20), (unsigned long long)atomic_load(&g_nc_made), (unsigned long long)atomic_load(&g_nc_refused), (unsigned long long)atomic_load(&g_nc_unprot), (unsigned long long)g_big_retired, (unsigned long long)g_pool_extends, (unsigned long long)g_big_seg_made, (unsigned long long)g_big_seg_taken, (unsigned long long)g_big_whole, (unsigned long long)(sys_wired_bytes() >> 20));
+     { void mtl_vc_stats(unsigned *, uint64_t *, uint64_t *), mtl_tb2_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *); uint64_t mtl_tex_mis_count(void); unsigned vn; uint64_t vh, vm, tb, tm, tf, tc, tcb;
+       mtl_vc_stats(&vn, &vh, &vm); mtl_tb2_stats(&tb, &tm, &tf, &tc, &tcb);
+       MLOG("texture views by texture (vc_get): %u textures hold cached views; %llu views reused, %llu made in total; texture buffers bound as 2D rows for wrapped 1D fetches %llu times, %llu made, %llu failed, %llu copied into aligned rows (%llu MB) "
+@@ -6849,6 +7109,69 @@ static void treg_finish_submission(void) {
+     g_ntreg_transient = 0;
+     os_unfair_lock_unlock(&g_rmu);
+ }
++// Sharing entries nothing else holds and no lookup found for ALIAS_IDLE submissions leave the table. The GPU memory guard's: at this point, a texture that comes back empty is better than a stop.
++// What a live or finalized object resolves to stays, its sRGB / linear view's parent too. A retired ID's view of one keeps the texture alive until that ID is registered again; the IDs that read it read 0 at the next walk. Runs on the submit thread
++static unsigned alias_evict_idle(void) {
++    os_unfair_lock_lock(&g_rmu);
++    pthread_mutex_lock(&g_smu);
++    CFMutableSetRef held = CFSetCreateMutable(NULL, 0, NULL); nvn_hmap *hs[2] = {&g_by_serial, &g_ghost};
++    for (int h = 0; h < 2; h++) for (uint32_t i = 0; i < hs[h]->cap; i++) if (hs[h]->vals[i]) { id o = (__bridge id)hs[h]->vals[i]; CFSetAddValue(held, hs[h]->vals[i]);
++        if ([o conformsToProtocol:@protocol(MTLTexture)] && ((id<MTLTexture>)o).parentTexture) CFSetAddValue(held, (__bridge const void *)((id<MTLTexture>)o).parentTexture); }
++    uint32_t n = 0; alias_key *ks = g_alias.n ? malloc(g_alias.n * sizeof *ks) : NULL;
++    for (uint32_t i = 0; ks && i < g_alias.cap; i++) { if (!g_alias.vals[i] || CFSetContainsValue(held, g_alias.vals[i])) continue;
++        const void *k = g_alias.keys + (size_t)i * g_alias.klen; uint64_t seen = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_seen, k);
++        if (!seen || g_fence + 1 - seen >= ALIAS_IDLE) memcpy(&ks[n++], k, sizeof *ks); }
++    CFRelease(held);
++    alias_let_go(ks, n);
++    if (n) { ser_note(0); g_alias_idle += n; }
++    pthread_mutex_unlock(&g_smu);
++    free(ks);
++    os_unfair_lock_unlock(&g_rmu);
++    return n;
++}
++// What the upload slots keep for their next batch (at most 192 MB): the next batch makes it again. Only the submit thread uploads, and a slot's block is free once its batch came back
++static unsigned up_trim(void) {
++    unsigned n = 0; if (!on_sub_thread() || g_up_cb) return 0;
++    for (int s = 0; s < 3; s++) if (!atomic_load(&g_up_alloc_busy[s])) {
++        if (g_up_slot_blk[s]) { defer_obj_release(g_up_slot_blk[s]); g_up_slot_blk[s] = nil; n++; }
++        if (g_up_slot_over[s]) { defer_obj_release(g_up_slot_over[s]); g_up_slot_over[s] = nil; n++; }
++        g_up_slot_want[s] = 0; }
++    return n;
++}
++// A re-uploaded texture's spare (NvPkg), which the next upload would write: only the submit thread uploads
++static unsigned pkg_trim(void) {
++    unsigned n = 0; if (!on_sub_thread()) return 0;
++    uint64_t done = atomic_load(&g_done); nvn_hmap *hs[2] = {&g_by_serial, &g_ghost};
++    pthread_mutex_lock(&g_smu);
++    for (int h = 0; h < 2; h++) for (uint32_t i = 0; i < hs[h]->cap; i++) { id o = (__bridge id)hs[h]->vals[i];
++        if ([o isKindOfClass:[NvPkg class]]) { NvPkg *pk = o; if (pk->spare && pk->spare_fence <= done) { defer_obj_release(pk->spare); pk->spare = nil; n++; } } }
++    pthread_mutex_unlock(&g_smu);
++    return n;
++}
++// From the eviction level: what can go. Everything here leaves behind the fences of the submissions that may use it, so the sizes fall a little later
++static void guard_evict(int force) { @autoreleasepool {
++    static uint64_t last; uint64_t f = atomic_load(&g_cur_frame) + 1;
++    if (!force && last && f - last < GUARD_EVERY) return;
++    last = f;
++    // Idle sharing entries only at the stop level (force): a shared texture let go comes back empty when its storage is used again, so from the eviction level (80%) on a set that
++    // stays there lost them over and over: PRAGMATA at the iPhone 16 Pro's budget, with the raw table's pools out of the set and the texture cut, held 4.3-4.5 GB against the
++    // 4,368 MB eviction level and its rooms rendered untextured (122 entries let go). Spare textures and upload staging go from the eviction level, as they cost no content
++    unsigned entries = force ? alias_evict_idle() : 0, spares = pkg_trim(), staging = up_trim();
++    defer_drain(); res_commit();
++    static uint64_t lines; if (entries + spares + staging && lines++ < 16)
++        MLOG("GPU memory guard: %llu MB (it lets go from %llu MB): %u idle sharing entries, %u spare textures, %u staging blocks let go", (unsigned long long)(guard_used() >> 20), (unsigned long long)(g_guard.evict >> 20), entries, spares, staging);
++} }
++// On the submit thread, after a submission, with no lock held. The stop level gives the eviction its chance first: this submission's fence, then the sizes again
++static void guard_act(uint64_t fence) {
++    int lv = atomic_exchange(&g_guard_lv, GUARD_OK);
++    if (!lv) return;
++    guard_evict(lv >= GUARD_STOP);
++    if (lv < GUARD_STOP) return;
++    mtl_wait_at(fence, 2000000000ull, WS_DRAIN);
++    defer_drain(); res_commit();
++    uint64_t used = guard_used();
++    if (guard_level(used) >= GUARD_STOP) guard_stop(used);
++}
+ // Texture views by texture serial and view parameters, beside the per-ID view: KTGL (Age of Calamity) registers a texture into the next ID of a ring before every bind (about 21,000
+ // registrations a frame in battle after the first cutscene, 5 in 6 of them a different texture than the ID held), so the per-ID view was rebuilt for nearly every bind: half the
+ // registrations ended in a new Metal texture view, 45% of the replay's time. A hit is checked against the current base texture (re-uploads and format-view upgrades replace it).
+@@ -7196,6 +7519,8 @@ static void treg_pkg_stamp(treg_t *rp, id<MTLTexture> base) {
+             sg = treg_ep();
+         }
+         NSUInteger l0 = r.v.set_levels ? r.v.base_level : 0, nl = r.v.set_levels && r.v.nlevels ? r.v.nlevels : base.mipmapLevelCount - l0;
++        { unsigned k = r.v.set_levels ? tex_mip_skipped(&rp->t, base) : 0;   // the guest's levels as the host texture's (DM_NVN_TEX_MIP_SKIP); a view of the dropped level reads the finest one kept
++          if (k) { NSUInteger drop = l0 < k ? k - l0 : 0; l0 = l0 > k ? l0 - k : 0; if (r.v.nlevels) nl = nl > drop ? nl - drop : 1; else nl = base.mipmapLevelCount - l0; } }
+         if (l0 >= base.mipmapLevelCount) { RED_ONCE(109, "texture view id %d starts at mip %lu beyond %lu levels", tid, (unsigned long)l0, (unsigned long)base.mipmapLevelCount); return nil; }
+         // A level count past the texture's levels is cut to those it has, as deko3d's Tegra descriptor writer clips the maximum level (Echoes of Wisdom: levels 1 + 7 of a seven-level texture,
+         // which Metal's validation refuses)
+@@ -10726,7 +11051,7 @@ static uint64_t gmem_build(id<MTLBuffer> reuse) {   // reuse: fill that table ag
+     id<MTLBuffer> b = reuse ? reuse : [g_dev newBufferWithLength:DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY options:MTLResourceStorageModeShared];
+     uint8_t *t = (uint8_t *)b.contents; memset(t, 0, b.length);
+     for (int k = 1; k < DMSH_GMEM_MAP_ENTRIES; k++) memset(t + (size_t)k * DMSH_GMEM_MAP_ENTRY, 0xff, 8);
+-    int n = 1, over = 0; uint64_t end = 0;
++    int n = 1, over = 0; uint64_t end = 0, left = 0;   // left: listed pools not resident (DM_NVN_GMEM_RES=0)
+     pthread_mutex_lock(&g_pool_upd_mu); pthread_mutex_lock(&g_mu);
+     for (int k = 0; k < g_nbig; k++) if (addr_meets(g_big[k].lo, g_big[k].hi)) big_segments(&g_big[k]);   // a large pool through its own segments (big_segments), not its lookup chunks; only one the driver gave addresses in (addr_meets)
+     gen = atomic_load(&g_pool_gen); pidx_sort();
+@@ -10736,7 +11061,8 @@ static uint64_t gmem_build(id<MTLBuffer> reuse) {   // reuse: fill that table ag
+         pool_ent *p = &g_pools[g_pidx[k]];
+         if (!addr_meets(p->lo, p->hi)) continue;
+         if (big_of(p->lo) >= 0 && p->key == g_big[big_of(p->lo)].mem) continue;   // a large pool's chunk: the pool's segments stand for it
+-        if (!p->res) { res_add(p->buf); p->res = 1; g_pool_res_n++; }
++        if (!p->res && gmem_res()) { res_add(p->buf); p->res = 1; g_pool_res_n++; }
++        else if (!p->res) left += p->buf.length;   // DM_NVN_GMEM_RES=0: listed, not resident until a binding addresses it
+         if (ng == gcap) { gcap = gcap ? 2 * gcap : 1024; ge = realloc_or_die(ge, (size_t)gcap * sizeof *ge, "the pool table entries"); }
+         ge[ng++] = (gent){p->lo, p->hi, p->gpu - p->base};
+     }
+@@ -10744,7 +11070,7 @@ static uint64_t gmem_build(id<MTLBuffer> reuse) {   // reuse: fill that table ag
+         for (int q = 0; q < bp->nseg; q++) { id sb = bp->seg[(NSUInteger)q]; if (sb == (id)[NSNull null]) continue;
+             uint64_t lo = bp->a + (uint64_t)q * BIG_SEG, hi = MIN(lo + BIG_SEG, (uint64_t)bp->hi); if (lo < bp->lo) lo = bp->lo; if (lo >= hi) continue;
+             if (ng == gcap) { gcap = gcap ? 2 * gcap : 1024; ge = realloc_or_die(ge, (size_t)gcap * sizeof *ge, "the pool table entries"); }
+-            ge[ng++] = (gent){lo, hi, ((id<MTLBuffer>)sb).gpuAddress - (bp->a + (uint64_t)q * BIG_SEG)}; } }
++            ge[ng++] = (gent){lo, hi, ((id<MTLBuffer>)sb).gpuAddress - bp->segbase[q]}; } }
+     qsort_b(ge, (size_t)ng, sizeof *ge, ^int(const void *x, const void *y) { uint64_t a = ((const gent *)x)->lo, b = ((const gent *)y)->lo; return a < b ? -1 : a > b; });
+     for (int k = 0; k < ng; k++) {
+         uint64_t lo = MAX(ge[k].lo, end), hi = ge[k].hi;
+@@ -10767,7 +11093,8 @@ static uint64_t gmem_build(id<MTLBuffer> reuse) {   // reuse: fill that table ag
+     if (reuse) { g_gmem_gen = gen; return b.gpuAddress; }
+     if (g_gmem_buf) defer_obj_release(g_gmem_buf);
+     g_gmem_buf = b; g_gmem_gen = gen; g_gmem_first_fence = g_fence + 1;
+-    { static int said; if (!said++) MLOG("raw global memory: pool table of %d ranges (pool generation %llu), rebuilt whenever a pool comes or goes", n - 1, (unsigned long long)gen); }
++    { static int said; if (!said++) MLOG("raw global memory: pool table of %d ranges (pool generation %llu), rebuilt whenever a pool comes or goes", n - 1, (unsigned long long)gen);
++      static uint64_t last; static int lines; uint64_t mb = left >> 20; if (!gmem_res() && lines < 8 && (mb > last + 512 || mb + 512 < last)) { last = mb; lines++; MLOG("raw global memory: its table lists %llu MB of pool buffers not in the residency set (DM_NVN_GMEM_RES=0)", (unsigned long long)mb); } }
+     return b.gpuAddress;
+ }
+ static uint64_t gmem_map_gpu(void) { return gmem_build(nil); }
+@@ -14765,7 +15092,7 @@ static void copy_t2b(const p_copy_b2t *c, uint32_t size) {
+     if (!t) return;
+     int bw, bh, bpb = nvn_fmt_bpb(c->tex->d.format, &bw, &bh);
+     unsigned level = c->has_view && c->view.set_levels ? c->view.base_level : 0, layer0 = c->has_view && c->view.set_layers ? c->view.min_layer : 0;
+-    if (!tex_level_ok(t, level, "texture-to-buffer copy")) return;
++    if (!lv_host(c->tex, t, &level) || !tex_level_ok(t, level, "texture-to-buffer copy")) return;
+     const p_copy_strides *cs = copy_strides(c, size); int64_t rs = cs ? cs->row : S.copy_stride, is = cs ? cs->image : S.copy_img_stride;   // S: OP_COPY_STRIDE of an older capture
+     size_t row = rs ? (size_t)rs : (size_t)((c->r.width + bw - 1) / bw) * bpb;
+     size_t rows = (c->r.height + bh - 1) / bh, img = is ? (size_t)is : row * rows;   // per layer: SetCopyImageStride, else tightly packed
+@@ -14848,7 +15175,7 @@ static void read_texels_(const tex_t *t, unsigned level, unsigned layer0, const
+     // Finding: docs/reference/memory.md, GPU readback without an autorelease pool.
+     @autoreleasepool {
+     id<MTLTexture> mt = tex_mtl(t);
+-    if (!mt || !tex_level_ok(mt, level, "CPU readback")) { memset(dst, 0, img * nz); return; }
++    if (!mt || !lv_host(t, mt, &level) || !tex_level_ok(mt, level, "CPU readback")) { memset(dst, 0, img * nz); return; }
+     mtl_finish_gpu_at(WS_READTEX);
+     id<MTLBuffer> buf = [g_dev newBufferWithLength:wb * hb * nz options:MTLResourceStorageModeShared];
+     id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> b = enc_b_begin(cb);
+@@ -14982,7 +15309,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+     if (!t) { PD("C ser=%llu (no host texture)", c->tex->serial); return; }
+     int bw, bh, bpb = nvn_fmt_bpb(c->tex->d.format, &bw, &bh);
+     unsigned level = c->has_view && c->view.set_levels ? c->view.base_level : 0, layer0 = c->has_view && c->view.set_layers ? c->view.min_layer : 0;
+-    if (!tex_level_ok(t, level, "buffer-to-texture copy")) return;
++    if (!lv_host(c->tex, t, &level) || !tex_level_ok(t, level, "buffer-to-texture copy")) return;
+     const p_copy_strides *cs = copy_strides(c, size); int64_t rs = cs ? cs->row : S.copy_stride, is = cs ? cs->image : S.copy_img_stride;   // S: OP_COPY_STRIDE of an older capture
+     size_t row = rs ? (size_t)rs : (size_t)((c->r.width + bw - 1) / bw) * bpb;
+     size_t rows = (c->r.height + bh - 1) / bh, img = is ? (size_t)is : row * rows;   // per layer: SetCopyImageStride, else tightly packed
+@@ -15227,10 +15554,10 @@ static void copy_t2t(const p_copy_t2t *c) {
+     if (!s || !c->dst) return;
+     unsigned sl = c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, dl = c->has_dv && c->dv.set_levels ? c->dv.base_level : 0;
+     unsigned sz0 = c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, dz0 = c->has_dv && c->dv.set_layers ? c->dv.min_layer : 0;
+-    if (!tex_level_ok(s, sl, "texture copy source")) return;
++    if (!lv_host(c->src, s, &sl) || !tex_level_ok(s, sl, "texture copy source")) return;
+     if (bc_alias_copy(c, s, sl, sz0, dl, dz0)) return;   // the destination aliases a compressed texture: the bytes go there, and the alias's own texture is not made (see bc_alias_copy)
+     id<MTLTexture> d = tex_mtl(c->dst); sparse_gpu_wrote(c->dst);
+-    if (!d || !tex_level_ok(d, dl, "texture copy destination")) return;
++    if (!d || !lv_host(c->dst, d, &dl) || !tex_level_ok(d, dl, "texture copy destination")) return;
+     if (c->flags & DM_COPY_RESOLVE) {   // Downsample: multisample resolve into the single-sample destination (depth takes sample 0); with equal sample counts it is a plain whole copy
+         if (s.sampleCount == d.sampleCount && s.pixelFormat == d.pixelFormat && s.width == d.width && s.height == d.height) {
+             // the source level's size (the base level's was taken for every level: a copy past a smaller level)
+@@ -15419,10 +15746,11 @@ static void dlss_eval(const p_dlss *c) {
+         sc.colorTexture = col; sc.depthTexture = dep; sc.motionTexture = mot; sc.outputTexture = out; sc.exposureTexture = expo;
+         sc.inputContentWidth = iw; sc.inputContentHeight = ih;
+         if (@available(macOS 27.0, iOS 27.0, *)) {   // the rectangles' corners: all at the origin on the game seen, so an older system loses nothing there
+-            sc.colorContentOffsetX = (NSUInteger)a.base[DLSS_COLOR][0]; sc.colorContentOffsetY = (NSUInteger)a.base[DLSS_COLOR][1];
+-            sc.depthContentOffsetX = (NSUInteger)a.base[DLSS_DEPTH][0]; sc.depthContentOffsetY = (NSUInteger)a.base[DLSS_DEPTH][1];
+-            sc.motionContentOffsetX = (NSUInteger)a.base[DLSS_MOTION][0]; sc.motionContentOffsetY = (NSUInteger)a.base[DLSS_MOTION][1];
+-            sc.outputOffsetX = (NSUInteger)a.base[DLSS_OUTPUT][0]; sc.outputOffsetY = (NSUInteger)a.base[DLSS_OUTPUT][1];
++            id<DmTemporalScalerOffsets> offsets = (id)sc;
++            offsets.colorContentOffsetX = (NSUInteger)a.base[DLSS_COLOR][0]; offsets.colorContentOffsetY = (NSUInteger)a.base[DLSS_COLOR][1];
++            offsets.depthContentOffsetX = (NSUInteger)a.base[DLSS_DEPTH][0]; offsets.depthContentOffsetY = (NSUInteger)a.base[DLSS_DEPTH][1];
++            offsets.motionContentOffsetX = (NSUInteger)a.base[DLSS_MOTION][0]; offsets.motionContentOffsetY = (NSUInteger)a.base[DLSS_MOTION][1];
++            offsets.outputOffsetX = (NSUInteger)a.base[DLSS_OUTPUT][0]; offsets.outputOffsetY = (NSUInteger)a.base[DLSS_OUTPUT][1];
+         }
+         // Diagnostic DM_NVN_MFX_JITTER_FLIP=1 (both) / x / y: negate the jitter; DM_NVN_MFX_MV_FLIPY=1: negate the motion vectors' Y scale (the MetalFX A/B)
+         static int jf = -1, mf = -1; if (jf < 0) { const char *e = getenv("DM_NVN_MFX_JITTER_FLIP"); jf = !e || !*e || !strcmp(e, "0") ? 0 : !strcmp(e, "x") ? 1 : !strcmp(e, "y") ? 2 : 3; const char *m = getenv("DM_NVN_MFX_MV_FLIPY"); mf = m && *m && strcmp(m, "0");
+diff --git a/dm/gfx/nvn/nvn_racediag.inc b/dm/gfx/nvn/nvn_racediag.inc
+index 877b498..704e4ea 100644
+--- a/dm/gfx/nvn/nvn_racediag.inc
++++ b/dm/gfx/nvn/nvn_racediag.inc
+@@ -24,7 +24,11 @@
+ // DM_NVN_SERIALIZE (hle_nvn.c) waits with mtl_serialize_wait; DM_NVN_SUBMIT_AT_FLUSH_KEYS=<key prefix>[,...] (with SUBMIT_AT_FLUSH=3) asks mtl_saf_keys_hit whether the
+ // submission just encoded dispatched such a shader; DM_NVN_WAITS_EVERY=<frames> sets the wait ledger's period (default 300; 1 = every frame), and nvnEventGetValue polls are
+ // counted in it ("EventGetValue polls").
++#if TARGET_OS_IPHONE
++#include <mach/vm_map.h>
++#else
+ #include <mach/mach_vm.h>
++#endif
+ 
+ // ---------- SERIALIZE ----------
+ void mtl_serialize_wait(void) {
+@@ -118,8 +122,17 @@ static int ww_pages_add(uint64_t lo, uint64_t n) {
+     for (uintptr_t p = a; p < b; p += g_ww_psz) {
+         if (ww_page_find(p) >= 0) continue;
+         int k = atomic_load(&g_wwp_n); if (k == WW_PG) return -1;
+-        mach_vm_address_t al = 0; vm_prot_t cur, max;
++        vm_prot_t cur, max;
++#if TARGET_OS_IPHONE
++        // The arm64 iOS SDK exposes the pointer-width remap API as vm_remap;
++        // mach_vm.h explicitly rejects iOS compilation.
++        vm_address_t al = 0;
++        _Static_assert(sizeof al == sizeof(uintptr_t), "write-watch remap must preserve native addresses");
++        if (vm_remap(mach_task_self(), &al, g_ww_psz, 0, VM_FLAGS_ANYWHERE, mach_task_self(), p, FALSE, &cur, &max, VM_INHERIT_NONE) != KERN_SUCCESS || !(cur & VM_PROT_WRITE)) al = 0;
++#else
++        mach_vm_address_t al = 0;
+         if (mach_vm_remap(mach_task_self(), &al, g_ww_psz, 0, VM_FLAGS_ANYWHERE, mach_task_self(), p, FALSE, &cur, &max, VM_INHERIT_NONE) != KERN_SUCCESS || !(cur & VM_PROT_WRITE)) al = 0;
++#endif
+         g_wwp[k].pg = p; g_wwp[k].alias = (uint8_t *)(uintptr_t)al; atomic_store(&g_wwp[k].prot, 0); atomic_store(&g_wwp[k].noise, 0);
+         atomic_store(&g_wwp_n, k + 1); add++;
+         if (!al) MLOG("[ww] [RED] page %#lx: no second mapping; a store to it unprotects it (only the first write after each arm is caught)", (unsigned long)p);
+diff --git a/dm/gfx/tests/Makefile b/dm/gfx/tests/Makefile
+index 784b8d2..07d737f 100644
+--- a/dm/gfx/tests/Makefile
++++ b/dm/gfx/tests/Makefile
+@@ -126,6 +126,12 @@ t_link_ticks: t_link_ticks.m $(MTL_T_DEP)
+ 	clang $(CFLAGS) -fobjc-arc -o $@ t_link_ticks.m $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) $(FW)
+ t_cpu_tex: t_cpu_tex.m $(MTL_T_DEP)
+ 	clang $(CFLAGS) -fobjc-arc -o $@ t_cpu_tex.m $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) $(FW)
++t_res_guard: t_res_guard.m $(MTL_T_DEP)
++	clang $(CFLAGS) -fobjc-arc -o $@ t_res_guard.m $(MTL_T_SRC) $(FW)
++.PHONY: check_t_res_guard
++check_t_res_guard: t_res_guard
++	MTL_DEBUG_LAYER=1 ./t_res_guard
++	MTL_DEBUG_LAYER=1 ./t_res_guard stuck
+ .PHONY: check_t_cpu_tex
+ check_t_cpu_tex: t_cpu_tex
+ 	MTL_DEBUG_LAYER=1 ./t_cpu_tex --metal
+@@ -567,3 +573,9 @@ t_queue_alloc: t_queue_alloc.m $(MTL_T_DEP)
+ check_t_queue_alloc: RUN_ENV = MTL_DEBUG_LAYER=1
+ t_queue_schedule: t_queue_schedule.c ../nvn/nvn_queue_schedule.c ../nvn/nvn_queue_schedule.h
+ 	clang -std=c11 -O2 -g -Wall -Wextra -Werror -o $@ t_queue_schedule.c ../nvn/nvn_queue_schedule.c
++
++t_texture_quality: t_texture_quality.m $(MTL_T_DEP)
++	clang $(CFLAGS) -fobjc-arc -o $@ t_texture_quality.m $(MTL_T_SRC) $(FW)
++check_t_texture_quality: t_texture_quality
++	DM_NVN_TEX_MIP_SKIP=0 MTL_DEBUG_LAYER=1 ./t_texture_quality
++	@for levels in 1 2 3; do DM_NVN_TEX_MIP_SKIP=512 DM_NVN_TEX_MIP_LEVELS=$$levels MTL_DEBUG_LAYER=1 ./t_texture_quality || exit $$?; done
+diff --git a/dm/gfx/tests/t_sparse_run_big.m b/dm/gfx/tests/t_sparse_run_big.m
+index ead1af4..485b3c0 100644
+--- a/dm/gfx/tests/t_sparse_run_big.m
++++ b/dm/gfx/tests/t_sparse_run_big.m
+@@ -45,6 +45,7 @@ static void one(const char *name, uint64_t voff, uint64_t len, uint64_t want_run
+     CHECK(lab, ok2 && (uint64_t)[(__bridge id<MTLBuffer>)mb2 length] - mo2 >= len && (const uint8_t *)[(__bridge id<MTLBuffer>)mb2 contents] + mo2 == (const uint8_t *)(uintptr_t)a);
+ }
+ int main(void) { @autoreleasepool {
++    setenv("DM_NVN_GROW_CHUNKS", "1", 0);   // case G (off by default in the host)
+     mtl_init();
+     size_t plen = 640u << 20;   // unique physical pages inside every run (Metal refuses a zero-copy buffer that aliases its own pages)
+     pm = mmap(NULL, plen, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); if (pm == MAP_FAILED) abort();
+@@ -70,8 +71,26 @@ int main(void) { @autoreleasepool {
+     one("C the same range again (its chunk exists)", vc + (300ull << 20) + 0x10000, 2u << 20, vc);
+     one("D crossing two strides, 40 MB", vc + (100ull << 20) - 0x3000, 40u << 20, vc);
+     one("E at the run's end", vc + (576ull << 20) - (3u << 20), 3u << 20, vc);
+-    uint64_t vs = 1200ull << 20; map_many(vs, nq, perm + 9 * nq, Q);   // not a large pool: the run's own entry, as before
+-    one("F a plain run (64 MB)", vs + 0x30000, 32u << 20, vs);
++    uint64_t vs = 1200ull << 20; map_many(vs, nq, perm + 9 * nq, Q);   // grown 1 MB at a time to 64 MB: a large pool from its last growth on (mtl_pool_add_grown)
++    one("F a run grown to 64 MB", vs + 0x30000, 32u << 20, vs);
++    // G. a run that grows at its end stays a plain pool below BIG_GROW_MIN, becomes a large pool in chunks at the growth that takes it there, and grows after that through
++    // mtl_pool_extend, keeping its entry, instead of a new buffer over the whole run at each step (PRAGMATA's run at 0x7140000000: six resident at once, 217-240 MB)
++    { uint64_t vg = 1400ull << 20; int bg0 = -1;
++      map_many(vg, 48, perm, Q);   // pages other runs use too: separate buffers may alias, one buffer may not
++      for (int k = 0; k < g_nbig; k++) if (g_big[k].mem == g_base + vg) bg0 = k;
++      int plain = 0; pthread_mutex_lock(&g_mu); for (int i = 0; i < g_npool; i++) plain += g_pools[i].key == g_base + vg; pthread_mutex_unlock(&g_mu);
++      CHECK("G: 48 MB grown in steps: still a plain pool", bg0 < 0 && plain == 1);
++      uint64_t gc0 = g_grow_chunked; map_many(vg + (48u << 20), 16, perm + 48, Q);
++      int bg = -1; for (int k = 0; k < g_nbig; k++) if (g_big[k].mem == g_base + vg) bg = k;
++      CHECK("G: grown to 64 MB: a large pool", bg >= 0 && g_grow_chunked == gc0 + 1 && g_big[bg].hi == (uintptr_t)(g_base + vg) + (64u << 20));
++      CHECK("G: with one buffer over the run as its whole-pool entry, no chunks", bg >= 0 && g_big[bg].full && g_pools[g_big[bg].full - 1].buf.length >= (64u << 20) && g_pools[g_big[bg].full - 1].base == (uintptr_t)(g_base + vg));
++      id<MTLBuffer> gw = bg >= 0 && g_big[bg].full ? g_pools[g_big[bg].full - 1].buf : nil;
++      uint64_t ex0 = g_pool_extends, ad0 = g_pool_adds; map_many(vg + (64u << 20), 4, perm + 64, Q);
++      bg = -1; for (int k = 0; k < g_nbig; k++) if (g_big[k].mem == g_base + vg) bg = k;
++      CHECK("G: 4 MB more: the same entry, extended, no pool added", bg >= 0 && g_pool_extends == ex0 + 4 && g_pool_adds == ad0 && g_big[bg].hi == (uintptr_t)(g_base + vg) + (68u << 20));
++      CHECK("G: the run's buffer stays as the wide entry for the old range", bg >= 0 && !g_big[bg].full && g_big[bg].wide && g_pools[g_big[bg].wide - 1].buf == gw);
++      one("G the grown part", vg + (66u << 20), 2u << 20, vg);
++      one("G across the old end", vg + (60u << 20), 8u << 20, vg); }
+     printf("%s: %d checks, %d failed ([RED] sparse pool run lines: %d)\n", failed ? "FAIL" : "ok", checks, failed, g_run_red);
+     return failed != 0;
+ } }
+diff --git a/dm/gfx/tests/t_sparse_safe.m b/dm/gfx/tests/t_sparse_safe.m
+index c62abaf..fc88c3d 100644
+--- a/dm/gfx/tests/t_sparse_safe.m
++++ b/dm/gfx/tests/t_sparse_safe.m
+@@ -118,7 +118,37 @@ int main(void) { @autoreleasepool {
+           CHECK("no whole-pool entry: the table has its own segments", b->full == 0 && b->nseg == 8);
+           int nseg_ok = 1; for (int q = 0; q < b->nseg; q++) nseg_ok &= b->seg[(NSUInteger)q] != (id)[NSNull null];
+           CHECK("every segment made", nseg_ok);
+-          CHECK("the lookup chunks stay", g_big_retired == r1); }
++          CHECK("the lookup chunks stay", g_big_retired == r1);
++          { int c0 = b->chunk[0] - 1; id<MTLBuffer> cb = c0 >= 0 ? g_pools[c0].buf : nil;
++            CHECK("a segment a lookup chunk covers takes its buffer", cb && b->seg[0] == cb && !b->segown[0] && b->segbase[0] == g_pools[c0].base && g_big_seg_taken > 0);
++            int own = 0; for (int q = 0; q < b->nseg; q++) own += b->segown[q];
++            CHECK("the others keep their own", own > 0 && own < b->nseg);
++            uint64_t g0 = atomic_load(&g_pool_gen); big_chunk_retire(b, cb); [g_keep addObject:cb];   // as big_lookup's lengthening does (the entry stays here)
++            CHECK("retiring that chunk clears the segment", b->seg[0] == (id)[NSNull null] && b->segend[0] == 0 && atomic_load(&g_pool_gen) > g0); }
++          // the chunks and own segments now hold more than the pool: the lookup still gets a chunk and marks the pool; at the next submission's start (big_promote) one buffer
++          // over the whole pool takes their place, the chunks and the table's own segments leave the residency set before it goes in, and the next table build moves the
++          // segments onto that buffer (DM_NVN_BIG_WHOLE_DEFER)
++          { uint64_t w0 = g_big_whole, r2 = g_big_retired; int ic = big_lookup(b, (uint64_t)(uintptr_t)bp + (420u << 20), 0);
++            CHECK("over the pool's size: a chunk for now, the pool marked", ic >= 0 && !b->full && b->promote && atomic_load(&g_big_promote) && g_big_whole == w0);
++            NSMutableArray *before = [NSMutableArray array]; for (int q = 0; q < g_npool; q++) if (g_pools[q].key == b->mem) [before addObject:g_pools[q].buf];
++            for (int q = 0; q < b->nseg; q++) if (b->seg[(NSUInteger)q] != (id)[NSNull null]) [before addObject:b->seg[(NSUInteger)q]];
++            int was_res = 0; pthread_mutex_lock(&g_res_mu); for (id o in before) was_res += [g_res_objects containsObject:o]; pthread_mutex_unlock(&g_res_mu);
++            pthread_mutex_unlock(&g_mu); big_promote(); pthread_mutex_lock(&g_mu); b = &g_big[big_of((uint64_t)(uintptr_t)bp)];
++            int iw = b->full - 1;
++            CHECK("at the start: a whole-pool buffer, the chunks gone", iw >= 0 && !b->promote && g_big_whole == w0 + 1 && g_pools[iw].base == (uintptr_t)bp && g_pools[iw].buf.length >= blen && g_big_retired > r2);
++            int still = 0; pthread_mutex_lock(&g_res_mu); for (id o in before) still += [g_res_objects containsObject:o]; pthread_mutex_unlock(&g_res_mu);
++            CHECK("the old buffers left the residency set before the whole-pool buffer's first use", was_res > 0 && still == 0);
++            int ownleft = 0; for (int q = 0; q < b->nseg; q++) ownleft += b->segown[q];
++            CHECK("the table's own segments went too", ownleft == 0);
++            CHECK("every later lookup takes it", big_lookup(b, (uint64_t)(uintptr_t)bp + 4096, 4) == iw);
++            id<MTLBuffer> wb = g_pools[iw].buf; pthread_mutex_unlock(&g_mu); (void)gmem_map_gpu(); pthread_mutex_lock(&g_mu); b = &g_big[big_of((uint64_t)(uintptr_t)bp)];
++            int on = 0; for (int q = 0; q < b->nseg; q++) on += b->seg[(NSUInteger)q] == wb && !b->segown[q];
++            CHECK("the table's segments take the whole-pool buffer", on == b->nseg);
++            // the pool grows at its end: the whole-pool buffer stays as the wide entry for the old range, with no new buffer
++            pthread_mutex_unlock(&g_mu); int ext = mtl_pool_extend(bp, blen + (4u << 20)); pthread_mutex_lock(&g_mu); b = &g_big[big_of((uint64_t)(uintptr_t)bp)];
++            CHECK("grown: the whole-pool buffer is kept as the wide entry", ext && !b->full && b->wide && g_pools[b->wide - 1].buf == wb);
++            uint64_t w1 = g_big_whole; int iw2 = big_lookup(b, (uint64_t)(uintptr_t)bp + (100u << 20), 0);
++            CHECK("a lookup in the old range takes it, no new whole buffer", iw2 == b->wide - 1 && g_big_whole == w1); } }
+       pthread_mutex_unlock(&g_mu);
+       CHECK("wired memory readable", sys_wired_bytes() > 0); }
+     // 6. CPU upload staging is pooled: a buffer back from its batch is reused for the next upload of a similar size, and counted out of flight
+diff --git a/dm/host/front.h b/dm/host/front.h
+index 51659be..c34ea9e 100644
+--- a/dm/host/front.h
++++ b/dm/host/front.h
+@@ -73,6 +73,11 @@ void front_save_failed(int err);
+ // The Mac front end leaves full screen, says why in an alert and quits with exit status 70; without a window it ends the run as the default weak implementation (nvn_mtl.m) does, which the iOS
+ // front end keeps: a FATAL line and an abort. Called on Metal's feedback queue; the front end switches to the main thread itself and must not block
+ void front_gpu_lost(void);
++// GPU memory nearly full (called by the graphics backend's nvn_mtl.m guard_stop, once): the game's GPU memory reached about 95% of Metal's working set, the most the driver can wire, and nothing more
++// could be let go. Past the working set the submit thread would wait in the kernel, unkillable, with the Mac frozen. The Mac front end stops the game's GPU work and sound, leaves full screen, says
++// why in an alert and quits as ⌘Q does, so the launcher's work after the game runs; without a window, and on iOS, the run ends with the host's graceful exit (the weak default in nvn_mtl.m).
++// used_mb, limit_mb: what is allocated, and the working set. Any thread; the front end switches to its main thread and must not block
++void front_gpu_memory_stop(unsigned long long used_mb, unsigned long long limit_mb);
+ 
+ // Offline HTML pages (the web applet's offline pages; hle_web.c): a web view over the game picture (web_apple.m, Mac and iPhone). Called from guest threads; the front end works on its main
+ // thread. front_web_open: dir = the folder the document path is relative to (an HtmlDocument's html-document), path = the document path with its query, callback = the URL prefix whose
+diff --git a/dm/host/front_mac.m b/dm/host/front_mac.m
+index 876f509..f16da4b 100644
+--- a/dm/host/front_mac.m
++++ b/dm/host/front_mac.m
+@@ -1649,28 +1649,23 @@ int front_text_input(const char *title, const char *sub, const char *guide, cons
+     return 1;
+ }
+ 
+-// GPU lost (front.h): macOS runs none of the game's GPU work any more and nothing is drawn again. In full screen the frozen game held the whole screen (#1326: WindowServer froze for 40 s
+-// and its watchdog killed it), so the window leaves full screen first and the alert comes once it has, or after 3 s if it has not. Then the app quits with exit status 70
+-// (EX_SOFTWARE), so a launcher or script that runs it sees a failed run: exit() runs the same atexit handlers as ⌘Q's terminate (the one will-terminate
+-// observer, haptics_apple.m's, is an atexit handler too), whose exit status is 0
+-void front_gpu_lost(void) {
+-    if (!g_layer) die("GPU access revoked: macOS runs none of this process's GPU work any more");
+-    LOG("front end: the GPU no longer runs the game's work; telling the player and quitting");
++// The game stops over a GPU problem. A stopped game in full screen holds the whole screen (GitHub issue #1326: WindowServer froze for 40 s and its watchdog killed it), so the window leaves
++// full screen first and the alert comes once it has, or after 3 s if it has not. Then the app quits: with status >= 0 through exit(status), else as ⌘Q does. Any thread
++static void front_stop_alert(NSString *title, NSString *text, int status) {
+     dispatch_async(dispatch_get_main_queue(), ^{
+         __block int told = 0;
+         void (^tell)(void) = ^{
+             if (told++) return;
+             NSAlert *a = [NSAlert new];
+             a.alertStyle = NSAlertStyleCritical;
+-            a.messageText = [@"The GPU stopped running " stringByAppendingString:@(DM_GAME_NAME)];   // @(): the name is UTF-8, which %s would not read as such
+-            a.informativeText = [NSString stringWithFormat:@"After a GPU error, macOS stopped running the game's GPU work, so nothing more can be drawn and the game quits. The log has the details. "
+-                                                           "Please report it on GitHub with python3 scripts/bug_report.py %@, which collects the log.", @(DM_GAME_ID)];
++            a.messageText = title;
++            a.informativeText = text;
+             [a addButtonWithTitle:@"Quit"];
+             // An app opened in the background would leave the alert behind other apps' windows, and DM_WINDOW_TOP's floating game window would cover it
+             [NSApp activateIgnoringOtherApps:YES];
+             [a layout]; NSWindow *game = g_win; if (game && a.window.level <= game.level) a.window.level = game.level + 1;
+             [a runModal];
+-            exit(70);
++            if (status >= 0) exit(status); else [NSApp terminate:nil];   // as ⌘Q
+         };
+         NSWindow *win = g_win;
+         if (!(win.styleMask & NSWindowStyleMaskFullScreen)) { tell(); return; }
+@@ -1679,3 +1674,21 @@ void front_gpu_lost(void) {
+         [win toggleFullScreen:nil];
+     });
+ }
++// GPU lost (front.h): macOS runs none of the game's GPU work any more and nothing is drawn again. The app quits with exit status 70 (EX_SOFTWARE), so a launcher or script that runs it
++// sees a failed run: exit() runs the same atexit handlers as ⌘Q's terminate (the one will-terminate observer, haptics_apple.m's, is an atexit handler too), whose exit status is 0
++void front_gpu_lost(void) {
++    if (!g_layer) die("GPU access revoked: macOS runs none of this process's GPU work any more");
++    LOG("front end: the GPU no longer runs the game's work; telling the player and quitting");
++    front_stop_alert([@"The GPU stopped running " stringByAppendingString:@(DM_GAME_NAME)],   // @(): the name is UTF-8, which %s would not read as such
++                     [NSString stringWithFormat:@"After a GPU error, macOS stopped running the game's GPU work, so nothing more can be drawn and the game quits. The log has the details. "
++                                                 "Please report it on GitHub with python3 scripts/bug_report.py %@, which collects the log.", @(DM_GAME_ID)], 70);
++}
++// GPU memory nearly full (front.h). The gate first, off the calling thread: dm_gfx_suspend waits for the submission in progress, which may be the caller, and no more GPU work may grow what is held
++void front_gpu_memory_stop(unsigned long long used_mb, unsigned long long limit_mb) {
++    if (!g_layer) { kill(getpid(), SIGTERM); return; }
++    LOG("front end: GPU memory is nearly full; telling the player and quitting");
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ dm_audio_suspend(1); dm_gfx_suspend(1); });
++    front_stop_alert([@(DM_GAME_NAME) stringByAppendingString:@" stopped: GPU memory is nearly full"],   // @(): the name is UTF-8, which %s would not read as such
++                     [NSString stringWithFormat:@"The game reached %llu MB of the %llu MB macOS can keep in GPU memory. Going on could freeze this Mac, so the game stops here; progress since your last save is lost. The log has the details. "
++                                                 "Please report it on GitHub with python3 scripts/bug_report.py %@, which collects the log.", used_mb, limit_mb, @(DM_GAME_ID)], -1);
++}
+diff --git a/dm/host/hle_hid.c b/dm/host/hle_hid.c
+index 9eb053d..43bf6a4 100644
+--- a/dm/host/hle_hid.c
++++ b/dm/host/hle_hid.c
+@@ -221,7 +221,7 @@ void hid_keys_init(void) {
+ //   registered textures of that target (2 = 3D) with storage address and block-linear layout (nvn_mtl.m dm_gfx_texlist), "texraw <serial> <path>"
+ //   saves a host texture's level 0 raw, every slice (a cube's six faces, a 3D texture's depth slices) (nvn_mtl.m dm_gfx_texraw), "drag <x0> <y0> <x1> <y1> [seconds=0.3]" moves one finger in a straight line between the two normalized picture
+ //   points over that time and lifts it (the touch screen's pans and swipes, hle_touch.c gesture_sample), "dump" logs what each guest thread waits on and the graphics wait points
+-//   (crash_dump_now, as the iOS app's DM_LOG_PORT dump; scripts/regress.py asks for it before stopping a hung game), "program <n>" makes oe::ExecuteProgram(n) with no parameters (a multi-program application's way between its programs, headless), "webshot <path>" saves the offline page shown as a PNG, "#…" is ignored.
++//   (crash_dump_now, as the iOS app's DM_LOG_PORT dump; scripts/regress.py asks for it before stopping a hung game), "focus <1 | 2 | 3>" sets the focus state as the window's changes do (dm_focus_set), "program <n>" makes oe::ExecuteProgram(n) with no parameters (a multi-program application's way between its programs, headless), "webshot <path>" saves the offline page shown as a PNG, "#…" is ignored.
+ //   "p<n>:<keys>" (p2 … p8) presses on player n's controller instead, connecting it on its first press (local multiplayer without a second controller: Orbitals, two players).
+ //   "both:<keys>" presses on players 1 and 2 together for the hold (Orbitals' "hold B to skip" wants both players: lines run one after another, so two lines never overlap).
+ //   Look at a screen, decide, press, look again: menus whose timing moves from run to run (loading) need no blind timed script
+@@ -238,6 +238,7 @@ static void *ctl_main(void *arg) {
+                 off += (long)n; line[--n] = 0; if (n && line[n - 1] == '\r') line[--n] = 0;
+                 if (!n || line[0] == '#') continue;
+                 if (!strcmp(line, "dump")) { crash_dump_now("DM_CTL dump"); continue; }
++                if (!strncmp(line, "focus ", 6)) { dm_focus_set(atoi(line + 6)); continue; }
+                 if (!strncmp(line, "program ", 8)) { void dm_oe_execute(int index, const void *param, size_t n); LOG("DM_CTL: oe::ExecuteProgram(%d)", atoi(line + 8)); dm_oe_execute(atoi(line + 8), NULL, 0); continue; }
+                 if (!strncmp(line, "webshot ", 8)) { void front_web_shot(const char *path); front_web_shot(line + 8); continue; }
+                 if (!strncmp(line, "shot ", 5)) { dm_gfx_shot_at(1, line + 5); LOG("DM_CTL: screenshot of the next frame → %s", line + 5); continue; }
+diff --git a/dm/host/hle_svc.c b/dm/host/hle_svc.c
+index c653721..c7bc1c5 100644
+--- a/dm/host/hle_svc.c
++++ b/dm/host/hle_svc.c
+@@ -209,7 +209,7 @@ static void mem_init_once(void) {
+     if (as && *as) { alias = (size_t)strtoull(as, NULL, 0); if (alias < 0x10000000 || (alias & (pg - 1))) die("DM_ALIAS_SIZE %s: at least 256 MB, in whole host pages", as); }
+     g_reserve = RESERVE - DM_GAME_MEM_ALIAS + alias;
+     g_as = mmap(NULL, g_reserve, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+-    if (g_as == MAP_FAILED) die("reserve guest AS");
++    if (g_as == MAP_FAILED) die("reserve guest AS: %#llx bytes (alias %#llx), errno %d (%s)", (unsigned long long)g_reserve, (unsigned long long)alias, errno, strerror(errno));
+     guest_file_init();
+     // Fixed partition (all inside the reserved block): 256 MB in front, the heap, the stacks, then the alias region. Mario: a heap region of 1.625 GB, stack 256 MB, alias 2.875 GB.
+     // The alias region is last because a Switch's addresses stay below 2^39 and a 64 GB alias region cannot: macOS 27 reserves 0x1000000000-0x7000000000, which leaves exactly 64 GB below
+diff --git a/dm/host/tests/t_hid.c b/dm/host/tests/t_hid.c
+index 370c358..1496de8 100644
+--- a/dm/host/tests/t_hid.c
++++ b/dm/host/tests/t_hid.c
+@@ -44,6 +44,7 @@ void hle_signal_system_event(void *g) { g_signalled = g; g_signals++; }
+ int hle_signal_bound_system_event(void *g) { g_signalled = g; g_signals++; return 1; }
+ void dm_gfx_texlist(int target) { (void)target; }
+ void dm_gfx_restop(void) {}
++void dm_focus_set(int st) { (void)st; }   // DM_CTL "focus"
+ void dm_gfx_texraw(uint64_t serial, const char *path) { (void)serial; (void)path; }
+ void dm_ctl_peek(uint64_t a, int n) { (void)a; (void)n; }
+ void crash_dump_now(const char *why) { (void)why; }
+diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
+index 7cd198e..55c17d1 100644
+--- a/dm/ios/Sources/main.m
++++ b/dm/ios/Sources/main.m
+@@ -8,6 +8,9 @@
+ #include <string.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#include <sys/mman.h>
++#include <errno.h>
++#include <dlfcn.h>
+ #include "game_profile.h"   // game profile constants (the RomFS marker path)
+ #include "front.h"
+ #include "romfs_image.h"
+@@ -225,7 +228,32 @@ static int boot_env(void) {
+ }
+ static int g_boot_ok;
+ 
++// Opt-in: reserve and immediately release address space without committing RAM.
++// A guest IPA's requested entitlements do not establish the host process's rights.
++static void diagnostic_virtual_address_probe(void) {
++    const char *e = getenv("DM_VA_PROBE"); if (!e || strcmp(e, "1")) return;
++    void *security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
++    CFTypeRef (*create)(CFAllocatorRef) = security ? dlsym(security, "SecTaskCreateFromSelf") : NULL;
++    CFTypeRef (*copy)(CFTypeRef, CFStringRef, CFErrorRef *) = security ? dlsym(security, "SecTaskCopyValueForEntitlement") : NULL;
++    CFTypeRef task = create ? create(NULL) : NULL;
++    for (NSString *key in @[@"com.apple.developer.kernel.extended-virtual-addressing", @"com.apple.developer.kernel.increased-memory-limit", @"get-task-allow"]) {
++        CFTypeRef value = task && copy ? copy(task, (__bridge CFStringRef)key, NULL) : NULL;
++        fprintf(stderr, "[va-probe] process entitlement %s=%s\n", key.UTF8String, value ? (CFEqual(value, kCFBooleanTrue) ? "true" : "false") : "absent/unknown");
++        if (value) CFRelease(value);
++    }
++    if (task) CFRelease(task);
++    if (security) dlclose(security);
++    const unsigned sizes[] = {4, 6, 8, 16, 32, 64, 74};
++    for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
++        size_t n = (size_t)sizes[i] << 30; errno = 0;
++        void *a = mmap(NULL, n, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); int err = errno;
++        fprintf(stderr, "[va-probe] reserve %u GiB: %s errno=%d\n", sizes[i], a == MAP_FAILED ? "failed" : "ok", a == MAP_FAILED ? err : 0);
++        if (a != MAP_FAILED) munmap(a, n);
++    }
++    fflush(stderr);
++}
+ static void *boot_thread(void *p) {
++    diagnostic_virtual_address_probe();
+     (void)p;
+     static char alt[65536]; stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt}; sigaltstack(&ss, 0);   // crash printing must work on the host thread too
+     int rc = dm_main(g_argc, g_argv);
+diff --git a/dm/ios/project.yml b/dm/ios/project.yml
+index 323b5f6..62863fa 100644
+--- a/dm/ios/project.yml
++++ b/dm/ios/project.yml
+@@ -11,6 +11,8 @@ targets:
+   DmIOS:
+     type: application
+     platform: iOS
++    dependencies:
++      - sdk: AVFAudio.framework  # AVAudioSession is used by front_ios and phone haptics, not the Mac host.
+     sources:
+       - path: Sources
+         excludes: [Info.plist]  # generated per project under Gen/, so games never share the generated plist
+diff --git a/dm/ios/tools/build_ipa.sh b/dm/ios/tools/build_ipa.sh
+index 321d573..f45f9b5 100755
+--- a/dm/ios/tools/build_ipa.sh
++++ b/dm/ios/tools/build_ipa.sh
+@@ -6,6 +6,7 @@
+ # Usage: dm/ios/tools/build_ipa.sh [output.ipa | --prepare-xcode]; --prepare-xcode generates the project without building, signing or packing.
+ #   Environment: GAME=game profile (dm/games/<base game title ID>, or one in DM_GAMES_DIR; required), W=the game's work folder (required: <NSP folder>/<title ID>-work, never the home folder), PATCHED / ROMFS / MSL_IOS can each be overridden
+ #   DM_COPY_ROMFS=NO leaves the game files (RomFS) out of the IPA, as it does for the Xcode build phase: the package then stays small (a large game's full package can exceed what iOS extracts), and the app takes the files from Documents/romfs.img (scripts/push_romfs.sh); default: they are packed
++#   DM_DIAGNOSTIC_PARTIAL=1 explicitly permits an unstamped partial NVN library for a single-program diagnostic. Missing scenes may not render; no full-build extent tables are bundled.
+ #   DM_ENTITLEMENTS=<plist> is the unsigned IPA's entitlements, signed ad-hoc into the executable (default: Increased Memory Limit; an empty string = none)
+ #   AOC=add-on content directory (default $W/data/aoc; when it exists it goes to DmIOS.app/aoc/<index>/; an empty string = none), GFXAPI=nvn / vulkan (default: by the shader libraries in MSL_IOS)
+ #   The app name is the game name in the base NSP's control data ($W/data/v0/control.nacp, else the one next to the RomFS), the app version is the display version in the packed game's control data (the one next to the RomFS:
+@@ -80,9 +81,16 @@ else [ -n "$V" ] && lib_has "$MSL_IOS/b-$V" || die "no iOS shader libraries $MSL
+   # digest of its profile's current inputs, and c1_full.tsv (not in the repository: the same build makes it, and cb_extent.tsv, from its Mac outputs) must name that digest, or the host ignores it
+   IN=$(DM_GAME="$GAME" python3 "$DM/gfx/tools/dmsh_chain.py" --inputs) || die "dmsh_chain.py --inputs (game profile $GD)"
+   STAMP=$(lib_cat "$MSL_IOS/b-$V" inputs.tsv)
++  PARTIAL_SHADER_BUILD=NO
++  if [ -z "$STAMP" ] && [ "${DM_DIAGNOSTIC_PARTIAL:-0}" = 1 ]; then
++    [ -z "${PROGRAMS_TSV:-}" ] || die "partial shader diagnostics support one program only"
++    PARTIAL_SHADER_BUILD=YES
++    t "[RED] diagnostic partial shader library: no full-build stamp or extent tables; unbuilt shaders will not render"
++  else
+   printf '%s\n' "$STAMP" | grep -qxF "$(printf 'game\t%s' "$GAME")" && printf '%s\n' "$STAMP" | grep -qxF "$(printf 'inputs\t%s' "$IN")" ||
+     die "the iOS shader libraries $MSL_IOS/b-$V are not a full build from this profile's current tables (inputs $IN; their stamp: $([ -n "$STAMP" ] && printf '%s\n' "$STAMP" | grep -v '^#' | tr '\n\t' '  ' || echo none)): build them again (IOSOUT=$MSL_IOS dmsh_build.py ...)"
+-  head -1 "$GD/c1_full.tsv" 2> /dev/null | grep -q "^# chain b-$V inputs $IN " || die "$GD/c1_full.tsv is missing or not made from these libraries (chain $V, inputs $IN): a full dmsh_build.py run makes it and cb_extent.tsv"; fi
++  head -1 "$GD/c1_full.tsv" 2> /dev/null | grep -q "^# chain b-$V inputs $IN " || die "$GD/c1_full.tsv is missing or not made from these libraries (chain $V, inputs $IN): a full dmsh_build.py run makes it and cb_extent.tsv"
++  fi; fi
+ }
+ check_program
+ P0=$GAME; P0_PATCHED=$PATCHED; P0_ROMFS=$ROMFS; P0_MSL=$MSL_IOS; P0_GFX=$GFXAPI
+@@ -118,8 +126,11 @@ program_tables() {
+ cp "$PATCHED"/*.fixups.tsv "$PATCHED"/*.gates.tsv "$PATCHED"/*.cuts.tsv "$PATCHED"/*.obs.tsv $TD/ || die "copy rewriter tables"
+ if [ -f "$PATCHED/nro.tsv" ]; then cp "$PATCHED/nro.tsv" $TD/ || die "copy the NRO table"; fi   # the NRO modules the game loads with nn::ro (hle_ro.c), embedded by gen_embed.py
+ if [ "$GFXAPI" = vulkan ] || [ "$GFXAPI" = gl ]; then cp "$GD/shader_map.tsv" "$GD/pso_manifest.tsv" $TD/ || die "copy shader tables"   # empty NVN tables: the NVN layer draws nothing
+-else cp "$GD/shader_map.tsv" "$GD/pso_manifest.tsv" "$GD/c1_full.tsv" $TD/ || die "copy shader tables"
++else cp "$GD/shader_map.tsv" "$GD/pso_manifest.tsv" $TD/ || die "copy shader tables"
++  if [ "${PARTIAL_SHADER_BUILD:-NO}" != YES ]; then
++  cp "$GD/c1_full.tsv" $TD/ || die "copy c1_full.tsv"
+   if [ -f "$GD/cb_extent.tsv" ]; then cp "$GD/cb_extent.tsv" $TD/ || die "copy cb_extent.tsv"; else t "no $GD/cb_extent.tsv: the host copies whole uniform bindings"; fi
++  fi
+   # the shader pairs, beside the shader map where the pipeline prebuild reads them (nvn_mtl.m pso_prebuild): without them the app makes no pulling bases, and a hybrid draw has no stand-in
+   for f in shader_pairs.tsv pso_pairs.tsv; do if [ -f "$GD/$f" ]; then cp "$GD/$f" $TD/ || die "copy $f"; fi; done; fi   # optional
+ # The launcher's settings for this game (Launcher.swift): dm/games/settings.tsv filtered by the profile, main's rewriter table and the game's languages (dm/games/settings.py)
+diff --git a/docs/agents/symptoms.md b/docs/agents/symptoms.md
+index e3aefe9..ffd5b74 100644
+--- a/docs/agents/symptoms.md
++++ b/docs/agents/symptoms.md
+@@ -158,6 +158,8 @@ One line per symptom in the [subsystem references](../reference/): what you see
+ - travelling produces a brief multi-GB footprint spike, then memory returns to its earlier level; periodic memory lines can miss the peak. Upload diagnostics show many swapped-out blocks still alive in one batch. → [Upload staging grows within one rendering submission](../reference/memory.md#upload-staging-grows-within-one-rendering-submission)
+ - GPU memory grows with repeated `nvnTextureReadTexels` calls on a long-lived game thread, even after each readback completes. → [GPU readback without an autorelease pool](../reference/memory.md#gpu-readback-without-an-autorelease-pool)
+ - process footprint and Metal allocation grow during stationary gameplay even after readback fences complete; the deferred-release queue and command allocator sizes remain bounded. → [Completion readbacks survive a guest waiter's pool](../reference/memory.md#completion-readbacks-survive-a-guest-waiters-pool)
++- a game ends stuck after `[RED] GPU out of memory`, or the Mac itself freezes until the power button; on an 8 GB Mac, WindowServer's watchdog restarts the desktop. Now: `[RED] GPU memory guard: ... stopping the game before the driver cannot wire more`, the report of what the residency set holds, and an alert before the app quits. → [GPU memory past Metal's working set freezes the Mac](../reference/memory.md#gpu-memory-past-metals-working-set-freezes-the-mac)
++- out of focus, with the picture still and the sound on, GPU allocated climbs at hundreds of MB a second with the residency set flat and swap following; back in focus the game stays frozen with no GPU error. The `memory up to frame` lines show a sawtooth of GPU allocated, 10 to 30 GB, with the set flat. → [A game that stops submitting piles up retired pool buffers](../reference/memory.md#a-game-that-stops-submitting-piles-up-retired-pool-buffers)
+ - `footprint` shows `Malloc Large` about the size of `pso_archive/` (the log's `pipeline archive …: N files, … MB`), resident or swapped for the whole run. `MallocStackLogging=1` with `malloc_history <pid> -allBySize` gives `newArchiveWithURL` → `MTL4ArchiveImpl::loadFromURL` → `LoaderGlobalState::loadFile` → `-[NSData initWithContentsOfFile:options:maxLength:error:]` → malloc. → [A pipeline archive on an external drive is read into memory](../reference/memory.md#a-pipeline-archive-on-an-external-drive-is-read-into-memory)
+ - the periodic `residency set up to frame` line shows hundreds of allocations added and removed per 300 frames in a scene where nothing loads: Ocarina of Time, 1,500 (`pool_gpu` 900 of 180 KB, `mrbuf_get` 600 of 0.5 MB), and 650 commits. → [Pool tables and readback buffers made anew each frame](../reference/memory.md#pool-tables-and-readback-buffers-made-anew-each-frame)
+ - with a profile that has `tex_dirty_upload`, a texture in a sparse pool that the game draws into or writes as an image logs `CPU-written texture ser=…` at its first use, and takes its content from its storage. `t_sparse_tiles` crashed at `and unmapped, not drawn: its heap tile goes back` when built with such a profile, and passed with one without the key. → [A texture in a sparse pool came out CPU-written at its first use](../reference/memory.md#a-texture-in-a-sparse-pool-came-out-cpu-written-at-its-first-use)
+@@ -166,6 +168,7 @@ One line per symptom in the [subsystem references](../reference/): what you see
+ - a game whose shaders read texture handles from memory wires far past the working set while a scene loads, with `Insufficient Memory` errors or a panic, and stutters when new textures stream in. With a limit on how many it makes, surfaces in shadow go near black instead. → [Shaders report which textures they read through a pool](../reference/memory.md#shaders-report-which-textures-they-read-through-a-pool)
+ - memory pools that hold only shader code are in the residency set, though no shader reads them. In The Great Ace Attorney Chronicles, three shared buffers, about 5 MB: chunks of its 1,000 MB pool (`DM_CTL` `restop`: shared buffers 241 MB at 30 s, 236 MB with the fix). → [Pools that hold shader code made resident to key the shaders](../reference/memory.md#pools-that-hold-shader-code-made-resident-to-key-the-shaders)
+ - the Mac grows unresponsive for hours, then panics, with the host still submitting work that fails. → [Repeated GPU out-of-memory failures end the game](../reference/memory.md#repeated-gpu-out-of-memory-failures-end-the-game)
++- on an 8 GB Mac the GPU memory guard stops the game at a load, its report showing shared buffers far larger than the distinct pages they cover (PRAGMATA's opening load: 5,501 MB over 2,738 MB), many of them 65 MB pool-table segments and 85-109 MB lookup chunks at the same addresses, and a growing sparse run with two whole-pool buffers of about 700 MB at one base. → [Large pools held twice in the residency set: lookup chunks, table segments and a pool that grows](../reference/memory.md#large-pools-held-twice-in-the-residency-set-lookup-chunks-table-segments-and-a-pool-that-grows)
+ 
+ ## Threads
+ 
+@@ -787,6 +790,8 @@ One line per symptom in the [subsystem references](../reference/): what you see
+ - read-only depth/stencil attachments are written back after every pass, and the periodic unwritten-store savings counter remains zero with the default configuration. → [Unwritten attachment stores without lookahead](../reference/rendering.md#unwritten-attachment-stores-without-lookahead)
+ - portrait gameplay overlaps the touch controls, touch coordinates land outside the game picture, or a TV's picture renders at 4K again after a layout pass. → [iOS layouts: portrait, a half-folded Duo, iPad windows](../reference/rendering.md#ios-layouts-portrait-a-half-folded-duo-ipad-windows)
+ - with *Picture shape* at 1.43:1 (`DM_SCREEN_ASPECT`) the game renders 1920x1344, but on an iPhone Duo in Fit (the default) the picture comes out smaller than the 16:9 one, with black bars on all four sides; it fills the screen only in Fill. On the Mac a click lands off the point under the pointer (it was mapped on a 16:9 rectangle of the window). → [The picture laid out in the shape the game presents](../reference/rendering.md#the-picture-laid-out-in-the-shape-the-game-presents)
++- an iOS build rejects `MTLPixelFormatDepth24Unorm_Stencil8`, `mach_vm.h`, and `mach_vm_remap`; the link also lacks AVAudioSession symbols. → [Mac-only APIs in shared diagnostic code](../reference/rendering.md#mac-only-apis-in-shared-diagnostic-code)
++- CPU-written compressed texture chains consume more GPU storage than a constrained device can sustain. → [Optional compressed texture mip reduction](../reference/rendering.md#optional-compressed-texture-mip-reduction)
+ 
+ ## Shaders
+ 
+diff --git a/docs/env_switches.tsv b/docs/env_switches.tsv
+index e91d85b..0d29363 100644
+--- a/docs/env_switches.tsv
++++ b/docs/env_switches.tsv
+@@ -116,11 +116,13 @@ DM_NVN_ALLOCPROF	diagnostic	`=1` charges Metal allocation growth to each replaye
+ DM_NVN_API	switch	`=<major>.<minor>` overrides the NVN API version `nvnDeviceGetInteger` reports (by default decided by the SDK version or the profile's `device_api`: 55.15 for SDK 11 and later, 53.313 before)
+ DM_NVN_BARRIER	switch	How draw passes are ordered: `full` (default) waits for all earlier GPU work, `game` only for the previous pass's fragment stage unless the game set a barrier, `ab` alternates with the `DM_AB` phases
+ DM_NVN_BF_WANT	path	`=<file>`: appends the key of each fragment shader whose passes could not be merged for lack of a readable-tile version to that file, once per key
++DM_NVN_BIG_WHOLE_DEFER	switch	`0`: a large pool's whole-pool buffer is made inside the lookup that finds its chunks too many (#1614); default: at the next submission's start, after the committed work completes, with the chunks and the table's own segments out of the residency set first, so the set never holds both over the same pages
+ DM_NVN_BLIT_ORDER	diagnostic	`0` drops the barriers between dependent operations in the copy encoder, which reproduces the fountain's vertical stripes in Mario Wonder
+ DM_NVN_BLOCK_ALIAS	switch	`0` stops reading back a copy into a block encoder's integer texture (RG32Uint, RGBA16Uint, RGBA32Uint, single-sample 2D) in a CPU_NO_ACCESS pool into its storage, so a BC texture over the same storage no longer takes the blocks at its first use (on by default; #1187, `tex_block_alias_dst`)
+ DM_NVN_BREADCRUMB	diagnostic	`1`: a GPU-written progress mark after every compute dispatch (an encoder's dispatches serialized, so not for timing), read at the first command-buffer error that is not an innocent victim and at the GPU watchdog: a `[RED] breadcrumb` line names the dispatch in flight when the GPU stopped, then the dispatches after it
+ DM_NVN_C0DIM_NVN2	diagnostic	`0` leaves c0+4 (the NVN2 compute dispatch counts, DMSH_C0_DISPATCH_NVN2) unwritten, to measure whether a shader reads them
+ DM_NVN_CAPTURE	diagnostic	`=<frame>:1:<path>` writes that frame (from its first submit to its present) to one file: pool bytes, registries, program keys, the textures whose content lives only in Metal, each submission's records with pointers relocatable, and the presented frame's SHA-256 and pixels; `dm/gfx/tests/nvn_replay` replays it ([development.md](development.md#frame-capture-and-replay))
++DM_NVN_CAPTURE_RECOVERY	diagnostic	`=1` saves one flight-recorder snapshot when a submission is reported as an innocent victim of GPU recovery; this records context, not proof that this submission caused the fault (requires DM_NVN_FLIGHTREC)
+ DM_NVN_CBDUMP	diagnostic	`=<dir>`: saves each draw's whole uniform blocks as `F<frame>_p<pass>_st<stage>_cb<slot>_<address>.bin`, and the source bytes of buffer-to-3D-texture copies, with `DM_NVN_PASSDUMP`
+ DM_NVN_CBDUMP_KEY	diagnostic	`=<shader key>`: limits `DM_NVN_CBDUMP` to draws using that shader; for a vertex shader key also saves the draw's vertex streams and index buffer
+ DM_NVN_CBLOG	diagnostic	`=1` logs the command memory the game adds to command buffers (`AddCommandMemory`: the first 60, then every 500th) and the out-of-memory callbacks
+@@ -154,6 +156,7 @@ DM_NVN_FB_TILE	switch	`0` makes such draws that sample the attachment at their o
+ DM_NVN_FLOAT_VIEW	switch	`0` binds float-typed slots on integer textures of 4, 8 or 16 bytes a texel to the texture itself, as before; by default they get a float view of the same bytes (R32Float, RG32Float or RGBA32Float)
+ DM_NVN_FLUSH_FILL	switch	`0` starts a new GPU texture in a CPU-writable pool as zeros; by default one whose storage the game flushed before its first use is filled from that storage once
+ DM_NVN_FRAMES	diagnostic	`=<N>` prints the NVN call table frame by frame for the first N frames (default 3)
++DM_NVN_FRAME_LAG	switch	`=<k>`: a frame starts (first AcquireTexture after a present) only once the GPU has completed the work presented k presents before the newest; `0` = no CPU / GPU overlap across frames (PRAGMATA lighting flicker); `DM_NVN_FRAME_LAG_MS` bounds the wait (default 250); off by default
+ DM_NVN_FUSE_CHECK	diagnostic	`=1` checks pass merging in the same frame: renders the merged passes again apart and logs the comparison of the attachments every time
+ DM_NVN_GEOMETRY_COLOR	switch	full retains inactive geometry color attachments; default omits them only when attachment bounds and state prove equivalence.
+ DM_NVN_GEOMETRY_COMPUTE	diagnostic	split ends the geometry compute encoder after each stage for comparison; default combines compatible stages.
+@@ -166,6 +169,7 @@ DM_NVN_GEO_HOIST	switch	`0` draws each geometry draw's capture and kernel at its
+ DM_NVN_GEO_LEAN	switch	`0` draws passthrough geometry shaders through their full kernel and reader, as before; by default a lean kernel culls and the program's own vertex shader draws (`nvn_geometry.inc`)
+ DM_NVN_GEO_MESH	switch	`0` draws passthrough geometry pairs that have a mesh library (`geo_mesh.tsv`) through the compute path; by default they are mesh draws in the render pass (`geo_mesh_draw`)
+ DM_NVN_GEO_MESH_RUN	switch	`0` dispatches every mesh geometry draw on its own; by default consecutive mesh draws of one pair whose result does not depend on their order are drawn as one dispatch (`geo_mesh_take`)
++DM_NVN_GMEM_RES	diagnostic	`0`: pools listed in the raw global-memory table (and large pools' own table segments) are not made resident for it, only when a binding addresses them (after #1319); a raw-memory shader reaching such a pool reads memory outside the residency set (watch for GPU faults)
+ DM_NVN_GMEM_SEG	diagnostic	`0`: the old behaviour, a pool table a committed segment of the submission may read can still be filled again in place at the end of the submission (default: brought up to date at each segment commit, then replaced instead)
+ DM_NVN_GPUPROF	diagnostic	`=<f>`, `<f1>-<f2>` or `every:<n>`: logs the GPU start and duration of every encoder of those frames (`[gpuprof]` lines from Metal 4 counter heap timestamps)
+ DM_NVN_GPUTIME	diagnostic	`=1`: GPU time of every compute dispatch (Metal 4 counter-heap timestamps just before and after it, in its shared encoder) and every draw pass, named by shader key and grid; `[gputime]` lines with the slowest jobs every `DM_NVN_GPUTIME_EVERY` frames and `[RED] slow GPU job: <key> <ms> ms (grid x y z)` for a job over `DM_NVN_GPUTIME_RED_MS`; at the GPU watchdog the job begun and not ended. Resolved in the completion handler; off, one cached flag test
+@@ -177,6 +181,8 @@ DM_NVN_GPUTIME_RED_MS	diagnostic	`=<ms>` with `DM_NVN_GPUTIME`: a job that long
+ DM_NVN_GPUTIME_TOP	diagnostic	`=<n>` with `DM_NVN_GPUTIME`: how many of a reported frame's slowest jobs are listed (default 5, at most 32)
+ DM_NVN_GPU_TS	switch	`segment` or `submission`: what timestamp reports record (GPU start / end of the segment holding each report, or one time for the whole submission), instead of the profile's `gpu_timestamps`
+ DM_NVN_GPU_WATCHDOG	switch	`=<seconds>` (default 4): a submission the GPU has not finished in that time is reported with the shaders it ran and the process stops before the Mac's GPU hangs; `0` off
++DM_NVN_GROW_CHUNKS	diagnostic	`1` (off by default): a sparse run under 512 MB that grows at its end becomes a large pool from 64 MB (one buffer over it, then mtl_pool_extend), instead of a new buffer over the whole run at each growth; measured on PRAGMATA it moved the overlap to the pool table's last segment and peaked higher
++DM_NVN_GUARD_DEVICE	diagnostic	`1`: the GPU memory guard measures the larger of the residency set and the device's `currentAllocatedSize` (#1391's first form); default: the residency set after its next commit only, as the device counts overlapping no-copy buffers over the same pages once each
+ DM_NVN_HILITE	diagnostic	`=<fragment shader key>,…`: those draws use a solid colour instead (magenta, green, cyan, yellow, blue, white in order), to tell wrong geometry from wrong shading
+ DM_NVN_INDLOG	diagnostic	`=<n>`: the first n indirect draws (and those of pass-dumped frames) log their arguments at encode and as the GPU left them once the submission completed, with the first indices
+ DM_NVN_IXCLOG	diagnostic	`=<n>` logs the first n indirect draw and dispatch conversions (record to arguments) once the GPU has run them
+@@ -187,16 +193,16 @@ DM_NVN_LINEAR_PFV	diagnostic	`0`: linear 32-bit integer textures are made withou
+ DM_NVN_LOADPROBE	diagnostic	`=1`, `2` or `3`: attachments whose load is skipped are cleared to a sentinel colour (`3` NaN; `1` NaN for float formats) and the sentinel pixels left at pass end are counted (should be 0)
+ DM_NVN_LOG	diagnostic	`=1` logs the creation of NVN objects
+ DM_NVN_LOOPCAP	diagnostic	`=<cap>|1`: binds the diagnostic loop guard's debug buffer (compute index 28, task functions' object index 28, fragment index 30 with DM_NVN_LOOPCAP_FRAG) for dmsh_loopdiag.py side libraries (DM_MSL_OVERRIDE) and for library shaders built with automatic loop-guard sites (dmsh_build.py `shader_loopguard auto` / DMSH_LOOPGUARD=auto, cap DM_NVN_LOOPCAP_AUTO); prints each (key, loop, bound) that ran out, and the pool-table misses side libraries count. Unset, the automatic sites get a zeroed buffer and run as built (loop_guard's 2^18 cap, no report)
+-DM_NVN_LOOPCAP_AUTO	diagnostic	`=<cap>` with DM_NVN_LOOPCAP: the iteration cap of the automatic loop-guard sites (debug word 13; default 262144 = loop_guard's own cap, so turning DM_NVN_LOOPCAP on truncates no loop that did not end there already; lower it to report sooner)
+ DM_NVN_LOOPCAP_ABORT	diagnostic	`0` with DM_NVN_LOOPCAP: after the first cap hit, other guarded shared-counter loops keep running (default 1: they leave within 1,024 iterations so the GPU drains)
++DM_NVN_LOOPCAP_AUTO	diagnostic	`=<cap>` with DM_NVN_LOOPCAP: the iteration cap of the automatic loop-guard sites (debug word 13; default 262144 = loop_guard's own cap, so turning DM_NVN_LOOPCAP on truncates no loop that did not end there already; lower it to report sooner)
+ DM_NVN_LOOPCAP_EXIT	diagnostic	`0` with DM_NVN_LOOPCAP: keep running after the first cap hit (default 1: exit 71 at the first hit)
+ DM_NVN_LOOPCAP_FRAG	diagnostic	`1` with DM_NVN_LOOPCAP: also bind the loop guard's debug buffer at fragment index 30 for every draw (fragment side libraries from dmsh_loopdiag.py read it there); off by default since a page fault in a fragment side-library run (PRAGMATA hg25)
+ DM_NVN_MAGSCAN	diagnostic	`=<fs key>[:every[:phase]]`: device self-check that reads each pass's colour attachments every `every` frames (default 30) and logs `[mag]` lines for solid magenta 16×16 blocks or non-finite pixels
+-DM_NVN_PASSDUMP	diagnostic	`=<f>`, `<f1>-<f2>` or `every:<n>`: logs every render pass of those frames (attachments, clears, shader keys, bindings, draw state, presents, and the host function and line that ended each pass) for the `tbdr_*.py` tools
+ DM_NVN_MESHLOG	diagnostic	`=<n>` logs the first n DrawMeshTasksIndirect records and their conversions once the GPU has run them
+ DM_NVN_MESH_INDIRECT	switch	DrawMeshTasksIndirect's record reading: unset, `1` or `auto` per record type: {c, 1, 1} and {c, 0, 1} (PRAGMATA's title and near-scene records, proven) as c workgroups from 0, any other record as {count, instances, first, base instance} (first = word 2), each type logged once as `[RED] DrawMeshTasksIndirect record type`; `draw` that old reading for every record; `nv` the {count, first} layout of VkDrawMeshTasksIndirectCommandNV; `0` drops these draws
+ DM_NVN_MESH_INDIRECT_CAP	switch	`=<n>`: a DrawMeshTasksIndirect record with more workgroups than n draws nothing (default 2^20)
+ DM_NVN_NO_ARGREUSE	diagnostic	`1`: every draw encodes its argument tables again instead of reusing the previous draw's when its bindings are unchanged (an A/B for flicker that the reuse could cause)
++DM_NVN_PASSDUMP	diagnostic	`=<f>`, `<f1>-<f2>` or `every:<n>`: logs every render pass of those frames (attachments, clears, shader keys, bindings, draw state, presents, and the host function and line that ended each pass) for the `tbdr_*.py` tools
+ DM_NVN_PASSDUMP	diagnostic	`=<f>`, `<f1>-<f2>` or `every:<n>`: logs every render pass of those frames (attachments, clears, shader keys, bindings, draw state, presents) for the `tbdr_*.py` tools
+ DM_NVN_PASSDUMP_ALL	diagnostic	`=1` makes `DM_NVN_PASSDUMP` record every draw and binding change, not only the first per pass and stage, including copies and inline uniform updates
+ DM_NVN_PASSGPU	diagnostic	`=<file>` writes the GPU time of each render and compute pass from stage-boundary timestamp counters (off under Metal 4); also gives each dispatch its own encoder
+@@ -209,7 +215,7 @@ DM_NVN_PROF	diagnostic	`=1` wraps the implemented NVN functions in a timing wrap
+ DM_NVN_PROGTRACE	diagnostic	`=<vertex keys,...>` logs matching ProgramSetShaders calls and their guest backtraces
+ DM_NVN_PUSH_BLOCKS	switch	`0` puts NVN2 push constants pushed with a nonzero block word at their offset in the first block, as before (on by default: compute block 1 is the second block, read after the shader's first block, control +0xa9 words; graphics block k is constant bank 24 + k, a stage's storage buffer table, whose rows become that stage's storage buffer bindings)
+ DM_NVN_REGLUM	diagnostic	`=x0,y0,x1,y1:<file>` (normalized coordinates): on every present records the present number, time, mean luminance and a grayscale thumbnail of that region, to check animation speed against frame rate
+-DM_NVN_RES_LIMIT_MB	diagnostic	`=<MB>` (a test guard, off unless set): before a commit would grow the residency set past that many MB, report what it holds and end the process (exit 72)
++DM_NVN_RES_LIMIT_MB	switch	`=<MB>` makes the GPU memory guard stop the game at that size instead of about 95% of Metal's working set, with the report of what the residency set holds (a low one tests the stop), and lets go of what it can from 84% of it; `0` turns the guard off
+ DM_NVN_REUP_WAIT_MS	diagnostic	`=<ms>` (default 100, 0 off): how long a large texture's re-upload waits for its spare texture's last GPU use before making a new texture
+ DM_NVN_RP_AREA	switch	`0` makes passes on targets of 16 M pixels or more cover the whole target, as before; by default a draw pass that loads what it keeps stops at the far corner of its scissor when that is at most half the target
+ DM_NVN_RT_CONTINUE	switch	`0` ends the pass whenever the game sets render targets, as before; by default SetRenderTargets naming the open pass's targets continues the pass
+@@ -244,6 +250,8 @@ DM_NVN_TEXDUMP	diagnostic	`=<frame>:<path>`, `size=<W>x<H>:<path>` or `layers=<n
+ DM_NVN_TEXINFO	diagnostic	`=<W>x<H>` logs storage and description of every texture of that size on first use, registration and initialization (pool, flags, packaged, non-zero bytes, swizzles)
+ DM_NVN_TEXRAW	diagnostic	`=<serial>,…` or `info` (the textures `DM_NVN_TEXINFO` picked out): saves those textures' raw bytes at the `DM_NVN_TEXDUMP` frame, with a text header line
+ DM_NVN_TEXSNAP	diagnostic	`=<in-frame pass index>,…`: with `DM_NVN_TEXDUMP`, copies those passes' colour attachments as they end and saves them with the end-of-frame dump
++DM_NVN_TEX_MIP_LEVELS	player	With `DM_NVN_TEX_MIP_SKIP`, number of finest levels to omit, from `1` (default) to `3`; at least one mip is retained. Lower texture detail reduces GPU texture storage
++DM_NVN_TEX_MIP_SKIP	player	`<pixels>`: omit finest mip levels from CPU-written compressed textures whose width and height meet the threshold; `1` means `512`, unset or `0` keeps all levels. Shader-written textures and render targets are unchanged
+ DM_NVN_TREG_ID	diagnostic	`=<n>` logs every registration of texture ID n: what it holds from then on, and the frame being recorded
+ DM_NVN_TSV	diagnostic	`=<path>` writes the per-frame NVN call table and timing rows (frame, metric, value) to a TSV, read by `scripts/bench.py`
+ DM_NVN_TSV_CALLS	diagnostic	`0` makes `DM_NVN_TSV` write only the timing rows, without the call counts (about two thirds of the file)
+@@ -426,4 +434,3 @@ DM_XCODE_DERIVED_DATA	path	Xcode derived data folder for `build_ipa.sh` (default
+ DM_XCODE_PROJECT_DIR	path	Folder of the per-game Xcode project that `build_ipa.sh --prepare-xcode` makes (default `$W/xcode`); the NSP script sets it
+ DM_XV_FILE	path	File where the attachment validity ledger keeps the keys it disabled after a violation, read at the next launch
+ DM_YIELD_BACKOFF	switch	`0` turns off the yield back-off; `=<cap µs>[:<start µs>]` sets its sleep cap and the run of yields after which it starts (default 250:2000)
+-DM_NVN_FRAME_LAG	switch	`=<k>`: a frame starts (first AcquireTexture after a present) only once the GPU has completed the work presented k presents before the newest; `0` = no CPU / GPU overlap across frames (PRAGMATA lighting flicker); `DM_NVN_FRAME_LAG_MS` bounds the wait (default 250); off by default
+diff --git a/docs/reference/frame-rate.md b/docs/reference/frame-rate.md
+index aa750cb..b352477 100644
+--- a/docs/reference/frame-rate.md
++++ b/docs/reference/frame-rate.md
+@@ -468,7 +468,7 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
+ 
+ - **Symptom:** gameplay has low CPU clocks, large render submission wall time compared with thread CPU time, and default QoS (`0x15`) on the main guest thread while workers report user-interactive (`0x21`).
+ - **Cause:** worker initialization applied the guest QoS policy, but `svc_thread_main_init` only recorded the boot pthread's inherited class. On iOS that class can be default. A time-constraint policy may hide this difference until it is disabled for measurement, and does not establish the intended underlying QoS.
+-- **Fix:** main-thread registration calls the same `qos_apply` used by worker threads, before recording the actual class, and logs the resulting class. With diagnostics enabled, `DM_NVN_CPUPROF=1` measures inclusive CPU/wall time in pass begin/end, pipeline lookup, argument encoding, texture lookup, draw, geometry, and submission indexing. These nested phase times overlap. The thread regression confirms `0x21`; on-device performance remains to be validated.
++- **Fix:** main-thread registration calls the same `qos_apply` used by worker threads, before recording the actual class, and logs the resulting class. With diagnostics enabled, `DM_NVN_CPUPROF=1` measures inclusive CPU/wall time in pass begin/end, pipeline lookup, argument encoding, texture lookup, draw, geometry, and submission indexing. These nested phase times overlap. With the same diagnostic enabled, CPU texture uploads over 50 ms also print `[upload-prof]`: allocation, sparse-page protection, gathering/setup, staging/queue waits, deswizzle/encoding and upload flush wall times, plus total thread CPU and wall time. A companion `[upload-waits]` line splits staging/queue time into staging acquisition, upload-slot begin, and residency registration. These are measurements, not a change to upload behavior. The thread regression confirms `0x21`; on-device performance remains to be validated.
+ - **Found on:** [NieR:Automata US 1.0.3](../../dm/games/010056B015FE8000/README.md), where the slow gameplay captures show 159–160 million host translation instructions per frame, considerable scheduling delay, nominal thermal state, and ample memory headroom.
+ 
+ ### Time-constraint computation declared below the thread's peaks
+diff --git a/docs/reference/memory.md b/docs/reference/memory.md
+index a748c18..c8995cd 100644
+--- a/docs/reference/memory.md
++++ b/docs/reference/memory.md
+@@ -450,6 +450,28 @@ The guest address space, heaps, pools, virtual address memory and the allocators
+ - **Check:** `make -C dm/gfx/tests GAME=<id> check_t_readback` gates real GPU feedback and exercises both `DM_NVN_FAST_WAKE=1` guest-owned completion and `0` callback-owned completion. It checks literal mirrored pixels and event visibility, delayed-feedback idempotence, then, after real retirement while the guest outer pool remains open, that the landed buffer is held only by the [kept readback buffers](nvn-objects.md#readback-buffers-kept-for-reuse): dropped from them, it is destroyed at once. The lifetime assertion fails without the local pool and passes with it.
+ - **Found on:** [Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md#memory), M2 Pro stationary cave route. A bounded paired diagnostic on chain `d1043b780a74` showed footprint growth of 617 MiB over about 86 seconds without the pool versus 1 MiB over about 83 seconds with it. This is route-local memory evidence, not an FPS improvement, complete allocation census or verified fix for an iPhone termination.
+ 
++### GPU memory past Metal's working set freezes the Mac
++
++- **Symptom:** a game ends stuck after `[RED] GPU out of memory`, or the Mac itself freezes until the power button; on an 8 GB Mac, WindowServer's watchdog restarts the desktop. Now: `[RED] GPU memory guard: ... stopping the game before the driver cannot wire more`, the report of what the residency set holds, and an alert before the app quits.
++- **Cause:** GPU memory is wired, and the driver refuses to wire past `recommendedMaxWorkingSetSize`: IOGPUScheduler's `freeToWireMemory` fails there (aCidcOde, GitHub issue #1326). The submit thread then waits in the kernel, where the process cannot be killed: 7 minutes in that report. Nothing in the host looked at the working set.
++- **Fix:** `res_commit` (`nvn_mtl.m`) looks before each commit, at what the set holds after it: its size at the last commit, plus what `res_add` added and less what `res_remove` took out since (`g_guard_set`). Not the device's `currentAllocatedSize`, which counts every no-copy buffer whole: where several lie over the same guest pages (a large pool's chunks and table segments), PRAGMATA's boot read 8,134 MB there with the set near 3 GB, and the wall refused the commits its textures needed (`DM_NVN_GUARD_DEVICE=1` takes the larger of the two again). Before the removals came off, a load that retired and replaced buffers in one burst looked like growth only: the guard stopped PRAGMATA at 5,555 MB with the committed set never past 4,220 MB. The set's `allocatedSize` leaves out what was never committed (measured: +0 MB for a new 64 MB texture until its commit), so what `res_add` added since counts too. The device's size counts a resource from its creation, in a set or not.
++  - From 80% of the working set the submit thread lets go of what can go, at most every 30 frames (`guard_evict`): idle sharing entries nothing holds, finished deferred releases, finished spares, the staging the upload slots keep.
++  - From 95% it first waits for that to land, then looks again. Still over: `guard_stop` logs the report (by kind, distinct pages under the shared buffers, textures by format, the largest objects) and calls `front_gpu_memory_stop`. The Mac app closes the graphics gate (`dm_gfx_suspend`), so no more GPU work grows what is held, leaves full screen, shows an alert and quits as ⌘Q does, so the launcher's work after the game runs. Without a window the host takes its graceful exit.
++  - A commit that adds to the set is not made at all at the working set itself. Commits that only remove go through.
++  - Callers of `res_commit` can hold `g_mu`, so it only leaves a level for the submit thread (`guard_act`). A stuck submit thread never comes back, so a 100 ms timer reads the sizes too (`guard_tick`): at the working set, or after a second over the stop level, it stops the game, without the report if the residency lock stays taken.
++  - `DM_NVN_RES_LIMIT_MB=<MB>` stops at that size instead (from JioChoi's PR #1319, where it checked after the commit), `0` turns the guard off. On iOS the guard only evicts unless the switch sets a limit: the system ends a process for its footprint first, and no iPhone has tried the stop.
++- **Found on:** The Legend of Zelda: Ocarina of Time (0400486024DEC000, profile in PR #1299); PRAGMATA on an 8 GB Mac (PR #1319).
++- **Check:** `t_res_guard`. In a game, a low `DM_NVN_RES_LIMIT_MB` ends the run with the report and exit code 0.
++- **Note:** the working set counts pools too, shared buffers over guest memory that add no bytes: a game's numbers look larger than its footprint. A 16 GB Mac has less margin: the report shows what filled it.
++
++### A game that stops submitting piles up retired pool buffers
++
++- **Symptom:** out of focus, with the picture still and the sound on, GPU allocated climbs at hundreds of MB a second with the residency set flat and swap following; back in focus the game stays frozen with no GPU error. The `memory up to frame` lines show a sawtooth of GPU allocated, 10 to 30 GB, with the set flat.
++- **Cause:** a retired pool buffer waits for the fence of the next submission, and only a submission's feedback drains the deferred queue. A game may stop submitting while its other threads go on: Ocarina of Time out of focus blocks its main thread in `oe::PopNotificationMessage` (main+0x3bc0354), and its streaming threads remade a run of about 10 MB of a virtual pool 70 times a second (`vrun_set`): 770 MB a second in the queue, and 6.7 GB of swap in 20 s, zero-copy as the buffers are.
++- **Fix:** a pool's buffer retired with no submission open waits only for what was committed (`mtl_pool_del`), and the guard's 100 ms timer drains the queue while no feedback is due (`defer_idle`). The timer runs with the guard off too.
++- **Found on:** The Legend of Zelda: Ocarina of Time (0400486024DEC000, profile in PR #1299).
++- **Check:** `t_res_guard`. In a game, `DM_CTL focus 2`, 30 s, `focus 1`: GPU allocated stays flat and the game goes on.
++
+ ### A pipeline archive on an external drive is read into memory
+ 
+ - **Symptom:** `footprint` shows `Malloc Large` about the size of `pso_archive/` (the log's `pipeline archive …: N files, … MB`), resident or swapped for the whole run. `MallocStackLogging=1` with `malloc_history <pid> -allBySize` gives `newArchiveWithURL` → `MTL4ArchiveImpl::loadFromURL` → `LoaderGlobalState::loadFile` → `-[NSData initWithContentsOfFile:options:maxLength:error:]` → malloc.
+@@ -513,3 +535,10 @@ The guest address space, heaps, pools, virtual address memory and the allocators
+ - **Cause:** a command buffer that fails with `Insufficient Memory` frees nothing, and the game submits the next one.
+ - **Fix:** general (`nvn_mtl.m` `res_top_once`): 32 such failures within 60 s end the process with a red line, as the session cannot recover and the machine may not either.
+ - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
++
++### Large pools held twice in the residency set: lookup chunks, table segments and a pool that grows
++
++- **Symptom:** on an 8 GB Mac the GPU memory guard stops the game at a load, its report showing shared buffers far larger than the distinct pages they cover (PRAGMATA's opening load: 5,501 MB over 2,738 MB), many of them 65 MB pool-table segments and 85-109 MB lookup chunks at the same addresses, and a growing sparse run with two whole-pool buffers of about 700 MB at one base.
++- **Cause:** a large pool reaches the GPU through three kinds of no-copy buffer over the same pages, each resident whole: the lookup chunks, made per 16 MB stride and reaching 64 MB further for a lookup of unknown length (`BIG_UNKNOWN`: storage buffer addresses read from push constants); the pool table's own 64 MB segments ([Pages and pool tables changed under live GPU work](nvn-objects.md#pages-and-pool-tables-changed-under-live-gpu-work-sparse-safe-mode)); and, for a sparse run that grows in 4 MB steps, a new buffer each step. A 24 GB Mac holds that; an 8 GB one cannot.
++- **Fix:** general (`nvn_mtl.m`), in three parts. A table segment takes the buffer of a lookup chunk that covers it, looked at again at each table build, as segments come first (`big_segments`, `DM_NVN_SEG_SHARE=0` to turn off). Once a pool's chunks and own segments would hold more than the pool, one buffer over the whole pool takes their place and the segments take it too (`big_lookup`, `DM_NVN_BIG_WHOLE=0`); a sparse pool with a hole keeps its chunks, as the page check refuses the whole range. A pool that grows keeps that buffer as its wide entry for the old range instead of retiring it (`mtl_pool_extend`), and turns whole again only once it has grown well past it. Whoever made a buffer releases it (`big_chunk_retire`). Tested by `t_sparse_safe` case 5. On the 8 GB Mac PRAGMATA then played through its title and into the opening, its set at 3.5-4.4 GB with a peak of 5,008 MB, where the guard had stopped every earlier run (with the guard's count fixes of the same session); about 3.5 GB of shared buffers still cover 2.7 GB of pages there (open).
++- **Found on:** [PRAGMATA](../../dm/games/0400C76024710000/README.md).
+diff --git a/docs/reference/rendering.md b/docs/reference/rendering.md
+index 877b45b..6c3e29d 100644
+--- a/docs/reference/rendering.md
++++ b/docs/reference/rendering.md
+@@ -1610,3 +1610,20 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
+ - **Fix:** the present reports the shape of the frame it draws ([the layer's](#a-crop-only-picks-texels-the-picture-has-the-layers-shape)) whenever its width / height changes (`nvn_mtl.m` `present_now` → `front.h` `front_picture_shape`; every graphics API presents there). The iOS front end lays the game's view out in that shape (`DmLayout.h` takes it as a parameter: the overlay, the split, Fill and the TV alike), so a 1.43:1 picture fills a 1.43:1 screen in Fit and touches are normalized on the picture as drawn; the Mac maps the mouse on the picture's own rectangle. A 16:9 game reports 16:9 and keeps its layout, and a size change of the same shape (1280x720 handheld, 1920x1080 docked) is not reported.
+ - **Check:** the [Duo harness](../../dm/ios/tests/duo/README.md) tests the taller picture in Fit, in Fill and on a wider screen, and the production root view following a reported shape and returning to 16:9. Not yet run on a device.
+ - **Found on:** [Breath of the Wild](../../dm/games/01007EF00011E000/README.md#screen-shape-dm_screen_aspect-current) and [Animal Crossing: New Horizons](../../dm/games/01006F8002326000/README.md#screen-shape-dm_screen_aspect-current) with `DM_SCREEN_ASPECT=1.43`.
++
++## Diagnostic compilation on iOS
++
++### Mac-only APIs in shared diagnostic code
++
++- **Symptom:** an iOS build rejects `MTLPixelFormatDepth24Unorm_Stencil8`, `mach_vm.h`, and `mach_vm_remap`; the link also lacks AVAudioSession symbols.
++- **Cause:** shared diagnostic capture/write-watch code referenced Mac-only SDK declarations, and the project inherited only the Mac host's audio frameworks.
++- **Fix:** guard the unavailable depth format by platform; use the iOS SDK's native-width `vm_remap` for write-watch aliases, asserting pointer width; explicitly link AVFAudio in the iOS target. The Mac remap path is unchanged.
++- **Found on:** [PRAGMATA](../../dm/games/0400C76024710000/README.md), compiling the PR1407 host against the iOS27.2 SDK. iOS compilation/link succeeds; the existing Mac write-watch regression passes64checks. The iOS remap diagnostic itself remains untested on-device.
++
++### Optional compressed texture mip reduction
++
++- **Symptom:** CPU-written compressed texture chains consume more GPU storage than a constrained device can sustain.
++- **Cause:** retaining every finest mip keeps the entire original texture chain even when reduced texture detail is acceptable.
++- **Fix:** the texture-quality path from #1319 omits finest levels only for eligible CPU-written compressed 2D/array/cube textures. `DM_NVN_TEX_MIP_SKIP=<pixels>` enables it at a width-and-height threshold (`1` means `512`); `DM_NVN_TEX_MIP_LEVELS=1..3` selects the reduction, with at least one mip retained. Validate both dimensions and mip count when detecting a reduced texture; remap guest views, sparse clamps, copies and readbacks to host levels, and refuse copies of removed levels. Compressed `IMAGE` resources retain read-only usage, while shader-written textures and uncompressed render formats stay unchanged. The option is off by default, reduces close-up texture detail and changes texture-size queries; it is not internal render-resolution scaling.
++- **Found on:** Ocarina of Time memory investigation (#1299), extending #1319's one-level option. This branch has synthetic content checks, not an isolated gameplay-memory, FPS or thermal measurement.
++- **Check:** `check_t_texture_quality` uploads a five-level BC1 chain with distinct contents per mip, then reads the GPU texture with reduction off and at levels 1, 2 and 3. It verifies dimensions, retained content, guest-to-host level mapping, removed-level copy refusal and ineligible formats/targets.
+diff --git a/dm/gfx/tests/t_res_guard.m b/dm/gfx/tests/t_res_guard.m
+new file mode 100644
+index 0000000..b7e82bb
+--- /dev/null
++++ b/dm/gfx/tests/t_res_guard.m
+@@ -0,0 +1,134 @@
++// The GPU memory guard (nvn_mtl.m guard_*): a commit past the working set is not made while removals still are, the eviction level lets go of what nothing holds and keeps what a live object or
++// its sRGB view holds, the stop level gives the eviction a chance first, stops once with the report, and a stuck submit thread is stopped by the timer without its lock
++#define nvn_game_fps nvn_game_fps_mtl_default
++#include "../nvn/nvn_mtl.m"
++#undef nvn_game_fps
++uint64_t g_t0_ns;
++void *front_metal_layer(void) { return NULL; }
++module_t *module_of(const void *p) { (void)p; return NULL; }
++module_t *g_mod; int g_nmod;
++void svc_thread_dump(void) {}
++uint64_t now_ns(void) { return bp_now(); }
++static int checks, failed; static volatile sig_atomic_t stops;
++static void on_term(int sig) { (void)sig; stops++; }   // the stop without a front end: the host's graceful exit starts from SIGTERM (front_gpu_memory_stop's weak default)
++#define CHECK(c, label) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s\n", label); } } while (0)
++
++static tex_t rt(uint64_t serial, const pool_t *pool, int64_t off, uint32_t format) {
++    tex_t t = {.magic=MAGIC('T','E','X',0), .serial=serial, .pool=(pool_t *)pool, .off=off};
++    t.d = (nvn_texdesc){.target=NVN_TEXTURE_TARGET_2D, .format=format, .width=64, .height=64, .depth=1, .levels=1, .samples=1};
++    nvn_tex_layout(&t.d, &t.L);
++    return t;
++}
++static int in_set(id o) { pthread_mutex_lock(&g_res_mu); int r = [g_res_objects containsObject:o]; pthread_mutex_unlock(&g_res_mu); return r; }
++static void settle(void) { mtl_sub_begin(); mtl_sub_commit(); mtl_drain(); defer_drain(); res_commit(); }
++
++static void levels(void) {
++    g_guard.evict = 800; g_guard.stop = 950; g_guard.wall = 1000;
++    CHECK(guard_level(799) == GUARD_OK && guard_level(800) == GUARD_EVICT && guard_level(950) == GUARD_STOP && guard_level(1000) == GUARD_WALL, "the levels");
++    memset(&g_guard, 0, sizeof g_guard); CHECK(guard_level(UINT64_MAX) == GUARD_OK, "off: no level");
++    setenv("DM_NVN_RES_LIMIT_MB", "950", 1); guard_init();
++    CHECK(g_guard.stop == 950ull << 20 && g_guard.evict == 800ull << 20 && g_guard.wall == g_dev.recommendedMaxWorkingSetSize, "DM_NVN_RES_LIMIT_MB sets the stop and the eviction level under it");
++    setenv("DM_NVN_RES_LIMIT_MB", "0", 1); memset(&g_guard, 0, sizeof g_guard);
++}
++// The set's own size leaves out what was never committed, and the check before the commit needs it; the device's has what no set holds too
++static void commits(void) {
++    id<MTLBuffer> a = [g_dev newBufferWithLength:64 << 20 options:MTLResourceStorageModePrivate], b = [g_dev newBufferWithLength:64 << 20 options:MTLResourceStorageModePrivate];
++    res_add(a); res_commit();
++    uint64_t set = g_res.allocatedSize;
++    CHECK(atomic_load(&g_guard_set) == set, "after a commit the guard has the set's size");
++    uint64_t before = guard_used(); id<MTLBuffer> outside = [g_dev newBufferWithLength:256 << 20 options:MTLResourceStorageModePrivate];
++    CHECK(atomic_load(&g_guard_set) == set && guard_used() == before && outside, "by default a buffer no set holds does not count (overlapping no-copy buffers would)");
++    setenv("DM_NVN_GUARD_DEVICE", "1", 1); guard_init();
++    CHECK(guard_used() >= before + (256 << 20), "DM_NVN_GUARD_DEVICE=1: the device's size counts what no set holds");
++    unsetenv("DM_NVN_GUARD_DEVICE"); guard_init();
++    res_add(b);
++    CHECK(g_res.allocatedSize == set, "an addition is not in the set's size before its commit");
++    CHECK(atomic_load(&g_guard_set) >= set + (64 << 20), "the guard has it already");
++    { uint64_t g1 = atomic_load(&g_guard_set); res_remove(a); CHECK(atomic_load(&g_guard_set) + (64 << 20) <= g1, "and a pending removal comes off it");
++      res_add(a); }
++    g_guard.evict = 1; g_guard.stop = 2; g_guard.wall = 3;   // anything is past these
++    res_commit();
++    CHECK(g_res_dirty && g_res_grew && g_res.allocatedSize == set, "a commit that adds is not made past the working set");
++    CHECK(atomic_load(&g_guard_lv) == GUARD_WALL, "and leaves the level for the submit thread");
++    pthread_mutex_lock(&g_res_mu); g_res_grew = 0; pthread_mutex_unlock(&g_res_mu);   // only removals left to commit
++    res_remove(a); res_commit();
++    CHECK(!g_res_dirty, "removals go through past it");
++    memset(&g_guard, 0, sizeof g_guard); atomic_store(&g_guard_lv, GUARD_OK);
++    res_remove(b); res_commit();
++}
++static void eviction(void) {
++    static pool_t pool = {.magic=MAGIC('P','O','O','L')};
++    tex_t live = rt(99601, &pool, 0, NVN_FORMAT_RGBA8), dead = rt(99602, &pool, 1 << 20, NVN_FORMAT_RGBA8), seen = rt(99603, &pool, 2 << 20, NVN_FORMAT_RGBA8);
++    tex_t base = rt(99604, &pool, 3 << 20, NVN_FORMAT_RGBA8), srgb = rt(99605, &pool, 3 << 20, NVN_FORMAT_RGBA8_SRGB);
++    mtl_tex_init(&live); mtl_tex_init(&dead); mtl_tex_init(&seen); mtl_tex_init(&base); mtl_tex_init(&srgb);
++    mtl_sub_begin();
++    __weak id<MTLTexture> w_live = tex_mtl(&live), w_dead = tex_mtl(&dead), w_seen = tex_mtl(&seen), w_base = tex_mtl(&base); id<MTLTexture> view = tex_mtl(&srgb);
++    CHECK(w_live && w_dead && w_seen && view.parentTexture == w_base, "the textures");
++    mtl_sub_commit(); mtl_drain();
++    mtl_tex_release(&dead); mtl_tex_release(&seen); mtl_tex_release(&base);
++    for (int i = 0; i < ALIAS_IDLE; i++) settle();
++    alias_key k; memset(&k, 0, sizeof k); k.pool = (uint64_t)(uintptr_t)&pool; k.off = seen.off; k.d = seen.d;
++    pthread_mutex_lock(&g_smu); nvn_hm_put(&g_alias_seen, &k, (void *)(uintptr_t)(g_fence + 1)); pthread_mutex_unlock(&g_smu);   // a lookup just now
++    id<MTLBuffer> staging = [g_dev newBufferWithLength:1 << 20 options:MTLResourceStorageModePrivate]; res_add(staging); g_up_slot_blk[1] = staging; __weak id<MTLBuffer> w_staging = staging; staging = nil;
++    uint64_t idle = g_alias_idle, gen = g_ser_gen;
++    g_sub_thread = pthread_self(); atomic_store(&g_sub_thread_set, 1);
++    guard_evict(1);
++    CHECK(g_alias_idle == idle + 1 && g_ser_gen == gen + 1, "one entry left, one bump");
++    settle();
++    CHECK(!w_dead, "the idle entry nothing holds is gone");
++    CHECK(w_live && in_set(w_live), "a live object's texture stays, and stays resident");
++    CHECK(w_seen && in_set(w_seen), "an entry a lookup found lately stays");
++    CHECK(w_base && in_set(w_base) && view.parentTexture == w_base, "the parent of a live sRGB view stays, though no serial holds it");
++    CHECK(!w_staging && !g_up_slot_blk[1], "the staging the upload slots keep is let go");
++    CHECK(tex_mtl(&dead) && g_alias_idle == idle + 1, "a later object over the same key gets a texture again");
++    mtl_tex_release(&live); mtl_tex_release(&srgb);
++    mtl_alias_drop_pool(&pool);
++}
++static void stop(void) {
++    g_guard.evict = 1; g_guard.stop = UINT64_MAX - 1; g_guard.wall = UINT64_MAX;
++    atomic_store(&g_guard_lv, GUARD_EVICT); guard_act(g_fence);
++    CHECK(!stops && !atomic_load(&g_guard_lv), "the eviction level does not stop");
++    // Over the stop level, but what the eviction frees brings it under: the game goes on
++    atomic_store(&g_guard_lv, GUARD_STOP); guard_act(g_fence);
++    CHECK(!stops, "the stop level looks again after the eviction");
++    g_guard.stop = 2; g_guard.wall = UINT64_MAX;
++    atomic_store(&g_guard_lv, GUARD_STOP); guard_act(g_fence);
++    CHECK(stops == 1, "still over: the game stops");
++    atomic_store(&g_guard_lv, GUARD_STOP); guard_act(g_fence); guard_tick();
++    CHECK(stops == 1, "once");
++}
++// A game out of focus submits nothing while its threads remake virtual pool runs: each old buffer goes with no fence to wait for, and the timer drains them. With a submission open it waits for it
++static void idle_pool_buffers(void) {
++    static uint8_t mem[1 << 16] __attribute__((aligned(16384))); settle();
++    mtl_pool_add(mem, sizeof mem);
++    __weak id<MTLBuffer> w; pthread_mutex_lock(&g_mu); for (int i = 0; i < g_npool; i++) if (g_pools[i].key == mem) w = g_pools[i].buf; pthread_mutex_unlock(&g_mu);
++    CHECK(w != nil, "the pool has its buffer");
++    mtl_pool_del(mem); guard_tick();
++    CHECK(!w, "between submissions a retired pool buffer goes at the next tick");
++    mtl_pool_add(mem, sizeof mem);
++    pthread_mutex_lock(&g_mu); for (int i = 0; i < g_npool; i++) if (g_pools[i].key == mem) w = g_pools[i].buf; pthread_mutex_unlock(&g_mu);
++    mtl_sub_begin(); mtl_pool_del(mem); guard_tick();
++    CHECK(w != nil, "with a submission open it stays");
++    mtl_sub_commit(); mtl_drain(); defer_drain();
++    CHECK(!w, "and goes behind that submission");
++}
++// A submit thread stuck in the driver holds the residency lock: the timer takes the game down without it. Run in a process of its own, as the stop happens once
++static void stuck(void) {
++    g_guard.evict = 1; g_guard.stop = 2; g_guard.wall = UINT64_MAX;
++    pthread_mutex_lock(&g_res_mu);
++    for (int i = 0; i < GUARD_TICKS - 1; i++) guard_tick();
++    CHECK(!stops, "the submit thread gets its time");
++    guard_tick();
++    CHECK(stops == 1, "then the timer stops the game, with the lock held");
++    pthread_mutex_unlock(&g_res_mu);
++}
++
++int main(int argc, char **argv) { @autoreleasepool {
++    (void)argv; signal(SIGTERM, on_term);
++    setenv("DM_NVN_RES_LIMIT_MB", "0", 1);   // this test sets the levels itself
++    mtl_init();
++    if (argc > 1) stuck();
++    else { levels(); commits(); eviction(); idle_pool_buffers(); stop(); }
++    printf("t_res_guard: %d checks, %d failed\n", checks, failed);
++    return failed != 0;
++} }
+diff --git a/dm/gfx/tests/t_texture_quality.m b/dm/gfx/tests/t_texture_quality.m
+new file mode 100644
+index 0000000..2470772
+--- /dev/null
++++ b/dm/gfx/tests/t_texture_quality.m
+@@ -0,0 +1,59 @@
++// Reduced texture quality keeps the original mip contents and remaps guest levels.
++#define nvn_game_fps nvn_game_fps_mtl_default
++#include "../nvn/nvn_mtl.m"
++#undef nvn_game_fps
++uint64_t g_t0_ns;
++void *front_metal_layer(void) { return NULL; }
++module_t *module_of(const void *p) { (void)p; return NULL; }
++module_t *g_mod; int g_nmod;
++void svc_thread_dump(void) {}
++uint64_t now_ns(void) { return bp_now(); }
++static int checks, failed;
++#define CHECK(c, s) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s\n", s); } } while (0)
++static uint16_t first_colour(id<MTLTexture> texture, unsigned level) {
++    NSUInteger w = texture.width >> level, h = texture.height >> level, row = ((w + 3) / 4) * 8;
++    id<MTLBuffer> buffer = [g_dev newBufferWithLength:row * ((h + 3) / 4) options:MTLResourceStorageModeShared];
++    id<MTLCommandBuffer> cb = [g_q commandBuffer]; id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
++    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:level sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
++        toBuffer:buffer destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:buffer.length];
++    [blit endEncoding]; [cb commit]; [cb waitUntilCompleted];
++    CHECK(cb.status == MTLCommandBufferStatusCompleted, "compressed readback completed");
++    return *(uint16_t *)buffer.contents;
++}
++int main(void) { @autoreleasepool {
++    mtl_init();
++    tex_t t = {.serial=81001, .d={.target=NVN_TEXTURE_TARGET_2D, .flags=NVN_TEXTURE_FLAGS_IMAGE, .format=NVN_FORMAT_RGBA_DXT1, .width=512, .height=512, .depth=1, .levels=5}};
++    nvn_tex_layout(&t.d, &t.L);
++    CHECK(t.L.size > 0, "texture storage layout is nonempty"); if (!t.L.size) return 1;
++    void *mem = mmap(NULL, t.L.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    CHECK(mem != MAP_FAILED, "guest texture storage allocated"); if (mem == MAP_FAILED) return 1;
++    t.mem = mem; const uint16_t colours[5] = {0xf800, 0x07e0, 0x001f, 0xffff, 0xffe0};
++    for (unsigned l = 0; l < 5; l++) {
++        uint64_t lo = nvn_tex_level_offset(&t.d, l), hi = l + 1 < 5 ? nvn_tex_level_offset(&t.d, l + 1) : t.L.size;
++        for (uint64_t off = lo; off + 8 <= hi; off += 8) { uint16_t *block = (uint16_t *)((uint8_t *)mem + off); block[0] = block[1] = colours[l]; }
++    }
++    mtl_pool_add(mem, t.L.size); uint64_t stamp = 0;
++    mtl_sub_begin(); id<MTLTexture> image = pkg_upload_(&t, &stamp, nil, 0);
++    CHECK(image != nil, "compressed CPU texture uploaded");
++    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull) && !mtl_last_commit_error(), "upload submission completed");
++    unsigned skipped = mip_skip_px() ? mip_skip_levels() : 0;
++    CHECK(image.width == (512u >> skipped) && image.height == (512u >> skipped), "requested dimensions");
++    CHECK(image.mipmapLevelCount == 5 - skipped, "only the requested finest levels were removed");
++    CHECK(first_colour(image, 0) == colours[skipped], "host mip zero contains the correct original mip");
++    CHECK(first_colour(image, 1) == colours[1 + skipped], "the following mip retains its original content");
++    unsigned level = skipped + 1; CHECK(lv_host(&t, image, &level) && level == 1, "guest mip maps to its host level");
++    level = 0; CHECK(lv_host(&t, image, &level) == !skipped, "copies of a removed mip are refused");
++    MTLTextureDescriptor *d = tex_desc(&t, 1); d.usage |= MTLTextureUsageShaderWrite;
++    CHECK(!mip_skip(&t, d), "shader-written textures keep their storage");
++    tex_t rgba = t; rgba.d.format = NVN_FORMAT_RGBA8;
++    CHECK(!mip_skip(&rgba, tex_desc(&rgba, 1)), "uncompressed render formats are unchanged");
++    CHECK(!tex_mip_skipped(&rgba, image), "an unrelated size difference does not remap levels");
++    tex_t few = t; few.d.levels = 2;
++    CHECK(mip_skip(&few, tex_desc(&few, 1)) == MIN(skipped, 1u), "at least one mip is always retained");
++    tex_t small = t; small.d.width = small.d.height = 256;
++    CHECK(!mip_skip(&small, tex_desc(&small, 1)), "textures below the pixel threshold are unchanged");
++    tex_t volume = t; volume.d.target = NVN_TEXTURE_TARGET_3D;
++    CHECK(!mip_skip(&volume, tex_desc(&volume, 1)), "volume textures are unchanged");
++    mtl_finish(); mtl_pool_del(mem); mtl_finish();
++    printf("texture quality: %d checks, %d failed\n", checks, failed); return failed != 0;
++} }
+diff --git a/dm/ios/tests/test_partial_shader_guard.py b/dm/ios/tests/test_partial_shader_guard.py
+new file mode 100644
+index 0000000..da33d36
+--- /dev/null
++++ b/dm/ios/tests/test_partial_shader_guard.py
+@@ -0,0 +1,40 @@
++"""The production packer rejects unstamped libraries unless explicitly diagnostic."""
++import os
++from pathlib import Path
++import subprocess
++import tempfile
++import unittest
++
++REPO=Path(__file__).resolve().parents[3]
++
++class PartialShaderGuardTests(unittest.TestCase):
++    def check(self, stamp='', diagnostic='0', multi=''):
++        source=(REPO/'dm/ios/tools/build_ipa.sh').read_text()
++        block=source[source.index('  IN=$(DM_GAME='):source.index('\n}\ncheck_program')]
++        # The final fi closes the NVN branch opened before this validation block.
++        block=block.rstrip(); self.assertTrue(block.endswith('fi; fi'))
++        block=block[:-len('fi; fi')]+'fi'
++        with tempfile.TemporaryDirectory() as d:
++            Path(d,'c1_full.tsv').write_text('# chain b-fixture inputs expected fixture\n')
++            env=dict(os.environ,DM='/fixture/dm',GAME='test',GD=d,MSL_IOS='/fixture',V='fixture',
++                     TEST_STAMP=stamp,DM_DIAGNOSTIC_PARTIAL=diagnostic,PROGRAMS_TSV=multi)
++            prefix='''set -u
++python3() { echo expected; }
++lib_cat() { printf '%s' "$TEST_STAMP"; }
++t() { echo "$*"; }
++die() { echo "$*"; exit 1; }
++'''
++            return subprocess.run(['/bin/bash','-c',prefix+block+'\necho "partial=$PARTIAL_SHADER_BUILD"'],env=env,text=True,capture_output=True)
++
++    def test_default_rejects_unstamped_library(self):
++        r=self.check();self.assertNotEqual(r.returncode,0);self.assertIn('not a full build',r.stdout)
++    def test_explicit_diagnostic_accepts_partial(self):
++        r=self.check(diagnostic='1');self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertIn('partial=YES',r.stdout)
++    def test_diagnostic_does_not_override_mismatched_stamp(self):
++        r=self.check(stamp='game\twrong\ninputs\texpected',diagnostic='1');self.assertNotEqual(r.returncode,0)
++    def test_matching_full_build_keeps_normal_validation(self):
++        r=self.check(stamp='game\ttest\ninputs\texpected');self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertIn('partial=NO',r.stdout)
++    def test_partial_multi_program_is_rejected(self):
++        r=self.check(diagnostic='1',multi='/fixture/programs.tsv');self.assertNotEqual(r.returncode,0);self.assertIn('one program only',r.stdout)
++
++if __name__=='__main__':unittest.main()
