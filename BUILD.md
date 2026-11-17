@@ -4,7 +4,7 @@ This is a source checkpoint, not a copy of the original 50+ GB development envir
 
 After `tools/bootstrap.py`, use the reconstructed upstream `scripts/build_ipa_from_nsp.py --help` and `docs/development.md` for package extraction and module/shader generation. Choose an external work directory with enough space. Supply title/version/build IDs matching `UPSTREAM.json`. The profile under `profile/` includes current settings; generated shader maps, facts, extent tables and pipeline manifests must be regenerated beside it locally. Those metadata/generated files were not copied from the original game build into this repository.
 
-The original build used the PR checkout's translator/toolchain fingerprint and chain `02c66797f210`. Check the reconstructed `dm/gfx/tools/dmsh_chain.lock` and tool fingerprint checks; do not edit the lock merely to bypass a mismatch. Regenerate matching shaders if a tool changes. Do not mix old libraries from chains `d172a89ecf48` or other revisions with this runtime.
+Since 2026-11-16 the source expects chain `658e48cd6bf7` (upstream main plus the loop guard); the old base used chain `02c66797f210`, and its libraries and the ARTIFACTS.md ZIP do not match this runtime. Check the reconstructed `dm/gfx/tools/dmsh_chain.lock` and tool fingerprint checks; do not edit the lock merely to bypass a mismatch. Regenerate matching shaders if a tool changes. Do not mix old libraries from chains `d172a89ecf48` or other revisions with this runtime.
 
 To package a diagnostic from already regenerated local inputs:
 

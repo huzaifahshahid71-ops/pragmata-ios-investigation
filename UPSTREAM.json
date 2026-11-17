@@ -1,7 +1,7 @@
 {
   "url": "https://github.com/seedds/nxnative.git",
-  "commit": "6fd13a373bfc4682a557e2d8b0506c83c628105f",
-  "shader_chain": "02c66797f210",
+  "commit": "23790f8dcc3a3491a44f125805dfbf1e5664cd2a",
+  "shader_chain": "658e48cd6bf7",
   "profile": "0400C76024710000",
   "main_build_id": "b83eeb94da35ff07d0cfa955875e8258",
   "sdk_build_id": "820cd7d096aac448693f504400cc2375",

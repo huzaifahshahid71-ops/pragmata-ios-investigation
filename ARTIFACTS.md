@@ -2,6 +2,8 @@
 
 Download the [2026-11-12 checkpoint assets](https://github.com/huzaifahshahid71-ops/pragmata-ios-investigation/releases/tag/checkpoint-2026-11-12) after accepting repository access.
 
+> **Does not match the 2026-11-16 base.** This ZIP was made for the old base (chain `02c66797f210`). Rebuild modules and shaders from your own dump for the current source.
+
 `PRAGMATA-Checkpoint-2026-11-12.zip` contains the prepared patched main/sdk modules, matching partial iOS shader library (chain `02c66797f210`), generated profile/shader tables, and sanitized latest GPU diagnostics. This is an unfinished investigation, not a playable release. The ZIP is 235,651,361 bytes.
 
 SHA-256: `762630b8fca115034cbec7122bf7c5fe9fc7fdf08af9997ae455cfa9f3566e44`

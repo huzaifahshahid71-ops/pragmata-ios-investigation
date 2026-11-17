@@ -19,6 +19,6 @@ Install the dependencies required by the pinned upstream checkout. The original 
 
 See [BUILD.md](BUILD.md) for local-input requirements and [TEAM-WORKFLOW.md](TEAM-WORKFLOW.md) for passing work back and forth.
 
-Current state: startup/title and some opening rendering work in a JIT-disabled iPhone diagnostic. Artwork is missing and repeated GPU hangs make it unplayable. Performance/readiness claims must remain limited to the tested paths.
+Current state (2026-11-16): the source is now upstream `main` plus open PRAGMATA fixes; see HANDOFF.md. It has not run on a phone yet. On the old base, the title and some of the opening rendered on an iPhone 16 Pro (JIT disabled), but artwork was missing and repeated GPU hangs made it unplayable. Performance/readiness claims must remain limited to the tested paths.
 
 Upstream source and copied modifications retain the upstream MIT notice in [LICENSE](LICENSE). This project is unaffiliated with the game's creators. Possession of this repository does not supply the game or grant rights to distribute it.

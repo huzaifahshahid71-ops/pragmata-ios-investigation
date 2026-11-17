@@ -7,9 +7,10 @@ def main():
  ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--checkout',type=Path,default=ROOT/'work/nxnative');a=ap.parse_args();r=a.checkout.resolve()
  def get(*args):return subprocess.check_output(['git',*args],cwd=r,text=True)
  base=json.loads((ROOT/'UPSTREAM.json').read_text())['commit']
- if get('rev-parse','HEAD').strip()!=base:raise SystemExit('Base changed. Reconcile UPSTREAM.json deliberately before exporting.')
- subprocess.run(['git','diff','--check'],cwd=r,check=True)
- text=get('diff','--binary','HEAD')
+ # Local commits on top of the pinned base are allowed; the patch is everything from the base to the working tree (commits and uncommitted changes together)
+ if subprocess.run(['git','merge-base','--is-ancestor',base,'HEAD'],cwd=r).returncode!=0:raise SystemExit('HEAD does not descend from the pinned base. Reconcile UPSTREAM.json deliberately before exporting.')
+ subprocess.run(['git','diff','--check',base],cwd=r,check=True)
+ text=get('diff','--binary',base)
  for n in get('ls-files','--others','--exclude-standard').splitlines():
   f=r/n
   if f.suffix not in {'.py','.m','.c','.h','.inc','.md','.tsv','.yml','.sh','.swift'}:raise SystemExit('Review untracked file before export: '+n)
