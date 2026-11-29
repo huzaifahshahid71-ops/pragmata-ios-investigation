@@ -1,0 +1,9 @@
+{
+  "url": "https://github.com/cheemu21/guy-with-a-kid-on-his-back.git",
+  "commit": "6e3855c1dd3ff198f7a24cdd581641c23b3da5e7",
+  "patch": "v25/queuefix.patch",
+  "patch_sha256": "93f8e70babd0d8217687f24dc1e6879b28888e8ab487049b5b67ac33443898e7",
+  "shader_chain": "63853cc4c4e3",
+  "profile": "0400C76024710000",
+  "game_version": "v196608"
+}

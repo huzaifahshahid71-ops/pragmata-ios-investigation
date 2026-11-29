@@ -1,4 +1,18 @@
-# Start here — checkpoint 2026-11-12, packaged 2026-11-14
+# Start here
+
+## Current: V25 track, 2026-11-29
+
+Work moved to cheemu21's V25 line (`cheemu21/guy-with-a-kid-on-his-back` at `6e3855c`). Its delta and findings are in [`v25/`](v25/README.md): reconstruct there, not with `tools/bootstrap.py`.
+
+- **Fixed (mitigated):** the 330–675 ms GPU stalls in play. PRAGMATA's four persistent queue kernels launch 16 threadgroups instead of 128 (`DM_LOOP_GROUPS`, default 16). On an iPhone 17 Pro the worst GPU frame over about 12 minutes of play fell to 99 ms. Evidence and limits: [v25/QUEUE-STALL.md](v25/QUEUE-STALL.md).
+- **Shipped:** 1,672 recorded prewarm pipelines in the profile's `pso_manifest.tsv` (prepared in 0.12–1 s before the first frame).
+- **Tested:** builds on Xcode 27.2 / Metal 32023.922.4 (Apple M5); `git diff --check` clean; the patch applies to a fresh `6e3855c`. On the phone: boot, title, opening, about 12 minutes of handheld play at 30 fps with frame generation. **Not tested:** docked mode with the fix, a cool phone (late runs started at thermal state 2), other values than 16, other devices, other kernels relying on co-resident groups.
+- **Next:** (1) try the launcher's *Metal 4 pipelines* (`DM_PSO_MTL4=1`) against the 0.4–5 s first-use pipeline hitches, then a `--gpu g18p` pipeline archive; (2) GPU time in play is 27–43 ms against 33 ms (G-buffer about 10 ms and depth pre-pass about 6 ms at 640×360); (3) the movie-time GPU address fault; (4) the corrupted loop-cap hit records (see QUEUE-STALL.md, *Still open*).
+- **Rollback:** `DM_LOOP_GROUPS=0` in `Documents/env.txt` restores the game's group counts; the unpatched V25 IPA is the baseline.
+
+The older nxnative checkpoint below is kept as it was.
+
+## Older checkpoint — 2026-11-12, packaged 2026-11-14
 
 The project is paused for team handoff. No background build needs resuming. The goal is **native iOS execution**, with JIT disabled if possible; Mac runs are diagnostic, not the release target.
 
