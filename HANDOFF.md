@@ -1,14 +1,23 @@
 # Start here
 
-## Current: V25 track, 2026-11-29
+## Current: V31, 2026-11-30
 
-Work moved to cheemu21's V25 line (`cheemu21/guy-with-a-kid-on-his-back` at `6e3855c`). Its delta and findings are in [`v25/`](v25/README.md): reconstruct there, not with `tools/bootstrap.py`.
+Work continues on cheemu21's V25 line (`cheemu21/guy-with-a-kid-on-his-back` at `6e3855c`). Our builds are numbered on from it: **[VERSIONS.md](VERSIONS.md)** has V26–V31. Reconstruct with [`v25/V31.patch`](v25/README.md) and `--env-file v25/app-env.txt`, not with `tools/bootstrap.py`.
 
-- **Fixed (mitigated):** the 330–675 ms GPU stalls in play. PRAGMATA's four persistent queue kernels launch 16 threadgroups instead of 128 (`DM_LOOP_GROUPS`, default 16). On an iPhone 17 Pro the worst GPU frame over about 12 minutes of play fell to 99 ms. Evidence and limits: [v25/QUEUE-STALL.md](v25/QUEUE-STALL.md).
-- **Shipped:** 1,672 recorded prewarm pipelines in the profile's `pso_manifest.tsv` (prepared in 0.12–1 s before the first frame).
-- **Tested:** builds on Xcode 27.2 / Metal 32023.922.4 (Apple M5); `git diff --check` clean; the patch applies to a fresh `6e3855c`. On the phone: boot, title, opening, about 12 minutes of handheld play at 30 fps with frame generation. **Not tested:** docked mode with the fix, a cool phone (late runs started at thermal state 2), other values than 16, other devices, other kernels relying on co-resident groups.
-- **Next:** (1) try the launcher's *Metal 4 pipelines* (`DM_PSO_MTL4=1`) against the 0.4–5 s first-use pipeline hitches, then a `--gpu g18p` pipeline archive; (2) GPU time in play is 27–43 ms against 33 ms (G-buffer about 10 ms and depth pre-pass about 6 ms at 640×360); (3) the movie-time GPU address fault; (4) the corrupted loop-cap hit records (see QUEUE-STALL.md, *Still open*).
-- **Rollback:** `DM_LOOP_GROUPS=0` in `Documents/env.txt` restores the game's group counts; the unpatched V25 IPA is the baseline.
+- **State (iPhone 17 Pro, handheld):** a fairly stable 30 fps in play. About 7 minutes with no crash, no queue stalls and 0 ms of pipeline waits.
+- **What made it:**
+  - the queue group cap (`DM_LOOP_GROUPS`, default 16)
+  - 1,672 recorded pipelines
+  - a 1.65 GB A19 Pro archive limited by `pso_archive_pairs.tsv`, with `pso_mtl4 on`
+  - `draw_barriers game`
+  - `DM_ALIAS_SIZE` and `DM_PSO_PREBUILD=0` baked into the app
+- **Not tested:** other devices, 8 GB phones, long sessions past about 12 minutes, late-game areas, docked with every fix on a cool phone.
+- **In progress: V32.** Hand-port upstream nxnative `c0fdbda57d` (pool read marks compiled out on steady frames, restoring TBDR hidden surface removal). Only `dmsh_reflect.py` applies as-is; V25's `FnOff` is border-only. It's a chain change, so a full shader and archive rebuild (about 1 hour). The aim is docked at 30 (now 41 ms of GPU, G-buffer 13.5 ms) and cutscenes (now 45–50 ms).
+- **Then:**
+  - a true full screen, which needs game-code patches (the game never asks for the display resolution)
+  - the random movie-start GPU fault (not frame generation; see VERSIONS.md V31)
+  - the corrupted loop-cap hit records
+- **Rollback:** `DM_LOOP_GROUPS=0`, `DM_NVN_BARRIER=full` or `DM_PSO_MTL4=0` in `Documents/env.txt` turn each change off. V25's IPA is the baseline.
 
 The older nxnative checkpoint below is kept as it was.
 

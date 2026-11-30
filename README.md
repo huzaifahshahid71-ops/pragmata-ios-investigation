@@ -6,51 +6,56 @@ Investigation notes, source deltas and diagnostic tools for running PRAGMATA (Ni
 
 Start with [HANDOFF.md](HANDOFF.md).
 
-## Where it stands (2026-11-29)
+## Where it stands: V31 (2026-11-30)
 
-On an **iPhone 17 Pro** (A19 Pro, 12 GB, iOS 27.2, Strata/LiveContainer with JIT off), V25 with this repository's `v25/` patch:
+On an **iPhone 17 Pro** (A19 Pro, 12 GB, iOS 27.2, Strata/LiveContainer with JIT off), **V31**, which is cheemu21's V25 plus this repository's `v25/V31.patch`:
 
-- Boots, plays the title, the opening and at least 12 minutes of play in handheld mode at 30 fps with frame generation.
-- **Fixed:** the 330–675 ms GPU stalls in play (2–3 fps looking forward). PRAGMATA's culling-queue kernels wait for work from each other, and with 128 threadgroups the waiting groups kept the others from running. 16 groups end it: the worst GPU frame went to 99 ms. See [v25/QUEUE-STALL.md](v25/QUEUE-STALL.md).
-- **Shipped:** 1,672 recorded pipelines, built before the first frame instead of at first use.
-- **Still rough:** first-use pipeline hitches in new areas (0.4–5 s), GPU time of 27–43 ms against a 33 ms budget, and a GPU address fault around a movie. Not playable start to finish, not tested in docked mode with the fix, not tested on other devices.
+- **Handheld:** a fairly stable 30 fps in play, with subtle dips. About 7 minutes with no crash and no pipeline hitches.
+- **Fixed:** the 330–675 ms GPU stalls (2–3 fps looking forward). Pipelines no longer compile mid-play: 1,672 recorded pipelines are built at start, and a 1.65 GB A19 Pro archive is used with Metal 4 pipelines.
+- **Faster GPU:** passes are ordered by the game's own barriers.
+- **No `env.txt` needed** any more.
+- **Still open:**
+  - Cutscenes at about 20 fps.
+  - Docked at about 24 fps. **V32**, porting upstream's hidden surface removal fix, is in progress.
+  - No true full screen: it needs game-code patches.
+  - A random, recovered GPU fault at a movie start.
+  - Not tested on other devices.
 
-| | Before | With `v25/` |
+Each version's changes and results are in **[VERSIONS.md](VERSIONS.md)**.
+
+| | V25 | V31 |
 |---|---|---|
 | Worst GPU frame in play | 330–675 ms | 99 ms |
-| Looking forward in play | 2–3 fps | about 30, with dips |
-| Pipelines ready before the first frame | 0 | 1,672 (0.12–1 s) |
+| Handheld play | 2–5 fps | about 30, small dips |
+| Pipelines ready before the first frame | 0 | 1,672 + a 1.65 GB archive |
+| Pipeline waits in play | up to 5 s each | 0 ms (7-minute run) |
+| Needs `env.txt` | yes | no |
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| [`v25/`](v25/README.md) | **Current track.** `queuefix.patch` over cheemu21/guy-with-a-kid-on-his-back `6e3855c`, its base record (`UPSTREAM.json`) and the investigation write-up |
+| [`VERSIONS.md`](VERSIONS.md) | V26–V31, each version's changes and test results |
+| [`v25/`](v25/README.md) | **Current track:** `V31.patch` over cheemu21/guy-with-a-kid-on-his-back `6e3855c`, its baked settings, the base record and the queue-stall write-up |
 | `UPSTREAM.json`, `patches/current.patch` | The older checkpoint: a delta over seedds/nxnative `6fd13a3`, reconstructed by `tools/bootstrap.py` |
 | `tools/` | Flight-recorder decoder and tests, bootstrap and export helpers |
 | `docs/` | Investigation history of the older checkpoint (newer findings take precedence) |
 | `profile/` | The older checkpoint's game profile |
 | `HANDOFF.md`, `CHANGELOG.md` | Current state, next steps, and the checkpoints so far |
 
-## Build the current track
+## Build V31
 
-Needs a Mac with Apple silicon, Xcode 27.2 with Metal toolchain 32023.922.4, Python 3.14 and your own `.nup` of PRAGMATA holding update v196608.
+Needs a Mac with Apple silicon, Xcode 27.2 with Metal toolchain 32023.922.4, Python 3.14 (first on `PATH`) and your own `.nup` of PRAGMATA holding update v196608.
 
 ```sh
 git clone https://github.com/cheemu21/guy-with-a-kid-on-his-back.git
 cd guy-with-a-kid-on-his-back
 git checkout 6e3855c1dd3ff198f7a24cdd581641c23b3da5e7
-git apply /path/to/pragmata-ios-investigation/v25/queuefix.patch
-python3 scripts/build_ipa_from_nsp.py "/path/to/your dump.nup" --platform ios --romfs separate
+git apply /path/to/pragmata-ios-investigation/v25/V31.patch
+python3 scripts/build_ipa_from_nsp.py "/path/to/your dump.nup" --platform ios --romfs separate --env-file /path/to/pragmata-ios-investigation/v25/app-env.txt
 ```
 
-The first build compiles all 36,649 shaders: about 50 minutes on an M5 MacBook Pro. Later builds take under a minute. Then copy the game files to the phone once with `scripts/push_romfs.sh` (the build prints the command), install the IPA (tested with Strata: Apps → **+** → Install IPA File) and put this line in the game's `Documents/env.txt`:
-
-```
-DM_ALIAS_SIZE=0xC00000000
-```
-
-Without it the game crashes about a second after starting (`SIGSEGV` at `0x10`, `main+0x788f0`): it reserves 32 GB of address space at boot.
+The first build compiles all 36,649 shaders and the pipeline archive: about 1 hour on an M5 MacBook Pro. Later builds take under a minute. Copy the game files to the phone once with `scripts/push_romfs.sh` (the build prints the command), then install the IPA (tested with Strata: Apps → **+** → Install IPA File).
 
 ## Credits
 
