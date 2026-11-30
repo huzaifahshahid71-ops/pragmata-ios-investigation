@@ -1,0 +1,5 @@
+# V32 hidden-pixel fix ON: texture read marks compiled out on steady frames (the default in V32)
+DM_NVN_POOL_MARK_SKIP=1
+# diagnostics: GPU pass timing every 900 frames; each draw that waited over 20 ms for its pipeline
+DM_NVN_GPUPROF=every:900
+DM_PSO_WAITLOG=1

@@ -50,15 +50,43 @@ Builds made in this repository's investigation on top of cheemu21's [Guy with a 
   - **Docked:** about 41 ms of GPU per frame (24 fps). The G-buffer pass (960x540, 273 draws) takes 13.5 ms, the shadow map 3.6 ms, and about ten 1080p post passes load and store the whole screen each.
   - **Correction:** the GPU address fault at a movie start is **not** frame generation, as first thought. It hit with frame generation off too, at the same frame and in the same five shaders, in 3 of the 6 runs that reached it, and the game recovers.
 
-## V32 — hidden surface removal (in progress)
+## V32 — hidden surface removal (2026-11-30)
 
-- Port of upstream nxnative `c0fdbda57d` (2026-11-28). Every pixel shader that reads the game's texture pools writes a read mark to memory (`dm_pool_mark`, 95,953 calls in PRAGMATA's library), and that write turns off the GPU's hidden surface removal. A function constant compiles the mark out on steady frames, keeping it at startup, during streaming and in periodic probes.
-- On Cyberpunk 2077 upstream measured the G-buffer pass 43 % faster. The target here is docked play at 30 fps and faster cutscenes.
-- A shader chain change, so every shader and the archive are rebuilt.
+- **Port of upstream nxnative `c0fdbda57d` (2026-11-28), adapted to V25.** Every pixel shader that reads the game's texture pools writes a read mark to memory (`dm_pool_mark`, 95,953 calls in PRAGMATA's library), and that write turns off the GPU's hidden surface removal.
+- **The change:**
+  - A function constant (`DMSH_POOL_MARK_FC` 218) compiles the mark out.
+  - The host turns it off on steady frames. It keeps the marks on for the first frames, while textures are streaming in, one frame in 30, and one full frame before each texture-usage pass (`DM_NVN_POOL_MARK_SKIP`, default on).
+  - V25's border-only specialization (`FnOff`) became a bitmask.
+  - The pipeline key carries the flag in its former spare word, and the base key holds the whole mask.
+  - The archive tool writes both variants of each base and compute pipeline (`.host` / `.host.pmoff`).
+- **Not ported:** upstream's second, unrelated change (render-target alias deferral).
+- **Build:** a new shader chain, `d276e3d59713`, so every shader is rebuilt; the archive is 3.1 GB with both variants, and the IPA is 6.0 GB.
+- **Not tested on the phone.**
 
-## Still open after V31
+## V33 — archives for two chips (2026-11-30, not finished)
 
-- Docked and cutscenes above the 33 ms budget (V32 targets this).
+- An attempt to make the IPA shareable: archives for the A19 Pro (`g18p`) and the A20 Pro (`g19p`, iPhone 18 Pro).
+- **Stopped:** each chip's archive adds about 3 GB, so the IPA would have grown to about 9 GB.
+
+## V34 — shareable, no archive (2026-11-30)
+
+- No archive in the IPA (`--gpu none`, 4.2 GB); the first launch's prepare step builds the recorded pipelines and, for pool-reading shaders, their marks-off twins.
+- **Result: major frame drops.** 40 draws waited for a pipeline, with frames up to 5.8 s. 29 of them were "pulling base not made yet": without an archive, the stand-in a missing pipeline uses did not exist either, and the marks-off variant doubles what a new area needs. The prepare step itself took 66 s on first launch.
+
+## V35 — shareable, bases built on first launch (2026-11-30)
+
+- **The phone's prebuild reads `pso_archive_pairs.tsv`** (10,931 pairs, now carried in the app) instead of all 48,723, and builds each pair's base twice: with the marks and without.
+- **It is on by default again** (`DM_PSO_PREBUILD=0` is no longer baked in), and with the progress screen it runs before the first frame.
+- **Size:** the IPA is 4.2 GB, smaller than V25, and works on any 12 GB iPhone whatever its chip.
+- **First launch:** expected to take some minutes; every launch after that starts at once (the phone keeps its own archive).
+- **Needs no `env.txt`:** the address-space setting is built in.
+- `v25/env-hsr-on.txt` and `v25/env-hsr-off.txt` switch the V32 change on or off, with timing logs, for comparison.
+- **Not tested on the phone yet.**
+
+## Still open after V35
+
+- V35's first-launch time and play smoothness, untested.
+- Whether hidden surface removal lowers GPU time in docked play and cutscenes (now about 41 and 45–50 ms), untested. The one V34 run was dominated by compile stalls.
 - A true full screen (game-code patches).
 - The GPU address fault at a movie start (random, recovered).
 - Corrupted loop-cap hit records in one burst (see [v25/QUEUE-STALL.md](v25/QUEUE-STALL.md)).

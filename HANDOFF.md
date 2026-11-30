@@ -1,23 +1,19 @@
 # Start here
 
-## Current: V31, 2026-11-30
+## Current: V35, 2026-11-30
 
-Work continues on cheemu21's V25 line (`cheemu21/guy-with-a-kid-on-his-back` at `6e3855c`). Our builds are numbered on from it: **[VERSIONS.md](VERSIONS.md)** has V26–V31. Reconstruct with [`v25/V31.patch`](v25/README.md) and `--env-file v25/app-env.txt`, not with `tools/bootstrap.py`.
+Work continues on cheemu21's V25 line (`6e3855c`); builds are numbered on from it, and [VERSIONS.md](VERSIONS.md) has V26–V35. Reconstruct with [`v25/V35.patch`](v25/README.md), `--env-file v25/app-env.txt --gpu none`.
 
-- **State (iPhone 17 Pro, handheld):** a fairly stable 30 fps in play. About 7 minutes with no crash, no queue stalls and 0 ms of pipeline waits.
-- **What made it:**
-  - the queue group cap (`DM_LOOP_GROUPS`, default 16)
-  - 1,672 recorded pipelines
-  - a 1.65 GB A19 Pro archive limited by `pso_archive_pairs.tsv`, with `pso_mtl4 on`
-  - `draw_barriers game`
-  - `DM_ALIAS_SIZE` and `DM_PSO_PREBUILD=0` baked into the app
-- **Not tested:** other devices, 8 GB phones, long sessions past about 12 minutes, late-game areas, docked with every fix on a cool phone.
-- **In progress: V32.** Hand-port upstream nxnative `c0fdbda57d` (pool read marks compiled out on steady frames, restoring TBDR hidden surface removal). Only `dmsh_reflect.py` applies as-is; V25's `FnOff` is border-only. It's a chain change, so a full shader and archive rebuild (about 1 hour). The aim is docked at 30 (now 41 ms of GPU, G-buffer 13.5 ms) and cutscenes (now 45–50 ms).
-- **Then:**
-  - a true full screen, which needs game-code patches (the game never asks for the display resolution)
-  - the random movie-start GPU fault (not frame generation; see VERSIONS.md V31)
-  - the corrupted loop-cap hit records
-- **Rollback:** `DM_LOOP_GROUPS=0`, `DM_NVN_BARRIER=full` or `DM_PSO_MTL4=0` in `Documents/env.txt` turn each change off. V25's IPA is the baseline.
+- **Last tested state, V31:** handheld at a fairly stable 30 fps on an iPhone 17 Pro, with no crash, queue stalls or pipeline waits in about 7 minutes. Docked about 24 fps, cutscenes about 20.
+- **V32–V35, untested on the phone:**
+  - **The hidden-surface port (nxnative `c0fdbda57d`, adapted).** Pool read marks are compiled out on steady frames and kept on for warm-up, streaming, one frame in 30, and one frame before each texture-usage pass. There is a new shader chain, `d276e3d59713`.
+  - **V35, shareable:** no archive in the IPA. The phone's prebuild takes `pso_archive_pairs.tsv` (10,931 pairs) and builds both mark variants before the first frame.
+  - **V34 showed why the bases matter:** without an archive or a prebuild, play stalled up to 5.8 s on missing stand-ins.
+- **Next:**
+  1. Test V35: the first-launch time, smoothness in new areas, and textures.
+  2. Compare `v25/env-hsr-on.txt` against `env-hsr-off.txt` for GPU time in docked play and cutscenes.
+  3. Then a true full screen (game-code patches), the movie-start GPU fault, and the corrupted loop-cap hit records.
+- **Rollback:** each change can be turned off in `Documents/env.txt`: `DM_NVN_POOL_MARK_SKIP=0`, `DM_PSO_PREBUILD=0`, `DM_LOOP_GROUPS=0`, `DM_NVN_BARRIER=full` or `DM_PSO_MTL4=0`. V31's IPA is the last tested build.
 
 The older nxnative checkpoint below is kept as it was.
 

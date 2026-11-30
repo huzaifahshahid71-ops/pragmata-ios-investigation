@@ -1,5 +1,16 @@
 # Checkpoints
 
+## 2026-11-30 — V32–V35: hidden surface removal and a shareable build
+
+`v25/V35.patch` (V25 to V35); `VERSIONS.md` lists V32–V35.
+
+- **V32:** upstream's pool-read-mark specialization, adapted. The archive holds both variants, under the new chain `d276e3d59713`.
+- **V33:** a two-chip archive attempt, stopped for size.
+- **V34:** a shareable build with no archive, which stalled in play.
+- **V35:** shareable (4.2 GB), with the phone building the recorded pairs' bases on first launch.
+- **Also added:** `env-hsr-on.txt` / `env-hsr-off.txt` for A/B testing.
+- **Not tested on the phone yet;** V31 stays the last tested build.
+
 ## 2026-11-30 — V31 and the version timeline
 
 `v25/V31.patch` (V25 to V31) and `v25/app-env.txt`; `VERSIONS.md` lists V26–V31 with each version's changes and results. V31: an A19 Pro pipeline archive limited to the recorded shader pairs (1.65 GB), `draw_barriers game` and `pso_mtl4 on` by default, the address-space setting baked in. Handheld holds about 30 fps on an iPhone 17 Pro with no pipeline hitches. `queuefix.patch` is kept as V29.

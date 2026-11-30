@@ -1,12 +1,16 @@
 {
   "url": "https://github.com/cheemu21/guy-with-a-kid-on-his-back.git",
   "commit": "6e3855c1dd3ff198f7a24cdd581641c23b3da5e7",
-  "patch": "v25/V31.patch",
-  "patch_sha256": "d3b7eab647580db9723825aa23ad8ba299a05af2f40878beb118bfa2e9a00f89",
+  "patch": "v25/V35.patch",
+  "patch_sha256": "3689d8299e9db1bfef797f897983442e3cf35d3e3a12bbf8915f2a7e2190a92c",
   "env_file": "v25/app-env.txt",
-  "build": "V31",
-  "earlier_patches": {"V29": "v25/queuefix.patch"},
-  "shader_chain": "63853cc4c4e3",
+  "build": "V35",
+  "earlier_patches": {
+    "V29": "v25/queuefix.patch",
+    "V31": "v25/V31.patch"
+  },
+  "shader_chain": "d276e3d59713",
   "profile": "0400C76024710000",
-  "game_version": "v196608"
+  "game_version": "v196608",
+  "build_flags": "--platform ios --romfs separate --env-file v25/app-env.txt --gpu none"
 }

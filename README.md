@@ -6,24 +6,25 @@ Investigation notes, source deltas and diagnostic tools for running PRAGMATA (Ni
 
 Start with [HANDOFF.md](HANDOFF.md).
 
-## Where it stands: V31 (2026-11-30)
+## Where it stands: V35 (2026-11-30)
 
-On an **iPhone 17 Pro** (A19 Pro, 12 GB, iOS 27.2, Strata/LiveContainer with JIT off), **V31**, which is cheemu21's V25 plus this repository's `v25/V31.patch`:
+On an **iPhone 17 Pro** (A19 Pro, 12 GB, iOS 27.2, Strata/LiveContainer with JIT off):
 
-- **Handheld:** a fairly stable 30 fps in play, with subtle dips. About 7 minutes with no crash and no pipeline hitches.
-- **Fixed:** the 330–675 ms GPU stalls (2–3 fps looking forward). Pipelines no longer compile mid-play: 1,672 recorded pipelines are built at start, and a 1.65 GB A19 Pro archive is used with Metal 4 pipelines.
-- **Faster GPU:** passes are ordered by the game's own barriers.
-- **No `env.txt` needed** any more.
-- **Still open:**
-  - Cutscenes at about 20 fps.
-  - Docked at about 24 fps. **V32**, porting upstream's hidden surface removal fix, is in progress.
-  - No true full screen: it needs game-code patches.
-  - A random, recovered GPU fault at a movie start.
-  - Not tested on other devices.
+- **V31, the last version tested:**
+  - Handheld holds a fairly stable 30 fps in play with small dips: about 7 minutes with no crash and no pipeline hitches.
+  - The 330–675 ms GPU stalls are fixed.
+  - Pipelines come from a 1.65 GB A19 Pro archive and are never compiled mid-play.
+  - Passes follow the game's own barriers.
+  - Docked runs at about 24 fps and cutscenes at about 20.
+- **V32–V35, not tested yet:**
+  - Upstream's hidden-surface fix is ported, aimed at docked play and cutscenes.
+  - V35 is the **shareable** build: 4.2 GB with no archive inside. The first launch builds the base pipelines on the phone, so it works on any 12 GB iPhone.
+- **No `env.txt` needed since V31.**
+- **Still open:** no true full screen yet, and a random GPU fault at one movie start that the game recovers from.
 
 Each version's changes and results are in **[VERSIONS.md](VERSIONS.md)**.
 
-| | V25 | V31 |
+| | V25 | V31 (tested) |
 |---|---|---|
 | Worst GPU frame in play | 330–675 ms | 99 ms |
 | Handheld play | 2–5 fps | about 30, small dips |
@@ -35,15 +36,15 @@ Each version's changes and results are in **[VERSIONS.md](VERSIONS.md)**.
 
 | Path | What it is |
 |---|---|
-| [`VERSIONS.md`](VERSIONS.md) | V26–V31, each version's changes and test results |
-| [`v25/`](v25/README.md) | **Current track:** `V31.patch` over cheemu21/guy-with-a-kid-on-his-back `6e3855c`, its baked settings, the base record and the queue-stall write-up |
+| [`VERSIONS.md`](VERSIONS.md) | V26–V35, each version's changes and test results |
+| [`v25/`](v25/README.md) | **Current track:** `V35.patch` over cheemu21/guy-with-a-kid-on-his-back `6e3855c`, its baked settings, the on/off test files, the base record and the queue-stall write-up |
 | `UPSTREAM.json`, `patches/current.patch` | The older checkpoint: a delta over seedds/nxnative `6fd13a3`, reconstructed by `tools/bootstrap.py` |
 | `tools/` | Flight-recorder decoder and tests, bootstrap and export helpers |
 | `docs/` | Investigation history of the older checkpoint (newer findings take precedence) |
 | `profile/` | The older checkpoint's game profile |
 | `HANDOFF.md`, `CHANGELOG.md` | Current state, next steps, and the checkpoints so far |
 
-## Build V31
+## Build V35
 
 Needs a Mac with Apple silicon, Xcode 27.2 with Metal toolchain 32023.922.4, Python 3.14 (first on `PATH`) and your own `.nup` of PRAGMATA holding update v196608.
 
@@ -51,11 +52,11 @@ Needs a Mac with Apple silicon, Xcode 27.2 with Metal toolchain 32023.922.4, Pyt
 git clone https://github.com/cheemu21/guy-with-a-kid-on-his-back.git
 cd guy-with-a-kid-on-his-back
 git checkout 6e3855c1dd3ff198f7a24cdd581641c23b3da5e7
-git apply /path/to/pragmata-ios-investigation/v25/V31.patch
-python3 scripts/build_ipa_from_nsp.py "/path/to/your dump.nup" --platform ios --romfs separate --env-file /path/to/pragmata-ios-investigation/v25/app-env.txt
+git apply /path/to/pragmata-ios-investigation/v25/V35.patch
+python3 scripts/build_ipa_from_nsp.py "/path/to/your dump.nup" --platform ios --romfs separate --env-file /path/to/pragmata-ios-investigation/v25/app-env.txt --gpu none
 ```
 
-The first build compiles all 36,649 shaders and the pipeline archive: about 1 hour on an M5 MacBook Pro. Later builds take under a minute. Copy the game files to the phone once with `scripts/push_romfs.sh` (the build prints the command), then install the IPA (tested with Strata: Apps → **+** → Install IPA File).
+The first build compiles all 36,649 shaders, about 40 minutes on an M5 MacBook Pro; later builds take under a minute. Copy the game files to the phone once with `scripts/push_romfs.sh` (the build prints the command), then install the IPA (tested with Strata: Apps → **+** → Install IPA File). The first launch builds pipelines behind a progress screen for some minutes.
 
 ## Credits
 

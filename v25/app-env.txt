@@ -1,5 +1,3 @@
 # Baked into the app (dm/env.txt); Documents/env.txt still takes precedence.
 # The game reserves 32 GB of address space at boot: without this it crashes at main+0x788f0 about a second after starting
 DM_ALIAS_SIZE=0xC00000000
-# The bundled pipeline archive holds the recorded shaders' pairs (pso_archive_pairs.tsv); the rest are built at draw time instead of by a background prebuild of 47,000 bases
-DM_PSO_PREBUILD=0
