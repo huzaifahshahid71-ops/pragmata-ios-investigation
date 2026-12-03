@@ -81,12 +81,15 @@ Builds made in this repository's investigation on top of cheemu21's [Guy with a 
 - **First launch:** expected to take some minutes; every launch after that starts at once (the phone keeps its own archive).
 - **Needs no `env.txt`:** the address-space setting is built in.
 - `v25/env-hsr-on.txt` and `v25/env-hsr-off.txt` switch the V32 change on or off, with timing logs, for comparison.
-- **Not tested on the phone yet.**
+- **V35 phone run, 2026-12-03, hidden-surface fix OFF:** unstable FPS, black textures and audio crackle. The launcher set `DM_PSO_MTL4=0`, overriding the profile. The MTLDevice path prepared 1,182 shaders, 890 render pipelines and 243 compute pipelines in 36.09 s. Its zero Metal 4 base counters are expected: the recorded-pair base prebuild requires the hybrid Metal 4 path and archive support.
+- **First GPU fault:** log line 723, frame 937, fence 6170, immediately after the movie starts. The failed command buffer contains SDF compute shaders `36c47686eec9b9a3_b`, `9049969788825c42_b`, and `9d5de89b049f5915_b`, plus the SDF render pair `83e508085c503370_b` / `12913f6bd859ed62_b`. The log identifies the command buffer but cannot distinguish which encoder or shader faulted. The preceding 532 MiB pool transition from partial views to a whole buffer gives a concrete residency and retirement path to trace.
+- **Audio:** the guest's direct AudioOut stream used 240-frame callbacks at 48 kHz (5 ms). Its first 20,000 callbacks reported zero underruns. The run recorded 4,633 underruns across 72 reports as queue depth fell later. Keep the 5 ms request during diagnosis and measure producer/release timing before changing callback size.
 
 ## Still open after V35
 
-- V35's first-launch time and play smoothness, untested.
+- V35's Metal 4 base prebuild and play smoothness with the launcher Metal 4 pipelines toggle enabled, untested.
 - Whether hidden surface removal lowers GPU time in docked play and cutscenes (now about 41 and 45–50 ms), untested. The one V34 run was dominated by compile stalls.
 - A true full screen (game-code patches).
-- The GPU address fault at a movie start (random, recovered).
+- Identify the faulting encoder within fence 6170 and verify residency across the whole-pool transition.
+- Resolve direct AudioOut starvation and verify the underrun count at the same gameplay point.
 - Corrupted loop-cap hit records in one burst (see [v25/QUEUE-STALL.md](v25/QUEUE-STALL.md)).
