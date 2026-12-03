@@ -1,15 +1,14 @@
 # Start here
 
-## Current: V36 candidate, 2026-12-03
+## Current: V37 candidate, 2026-12-03
 
-Read `VERSIONS.md`'s V35 follow-up and V36 entry first. Continue the existing uncommitted V35 source tree plus V36's prebuild corrections; reconstruct with `v25/V36.patch` over `6e3855c` when needed. Preserve the archive cache and `DM_ALIAS_SIZE=0xC00000000`. The next build after V36 is V37.
+Read the latest VERSIONS.md entries. V37 patch reconstructs the current uncommitted worktree over `6e3855c`; next build V38. Keep archive caches and DM_ALIAS_SIZE=0xC00000000. Only copy files to/from the phone; user imports and launches.
 
-- V35 phone log retrieved before changes: launcher had Metal 4 OFF. First GPU page fault at frame 937/fence 6170 near movie startup; subsequent audio reports total 4,633 underruns. Root cause remains open.
-- Completed V35 comparison: Handheld/30, Metal 4 ON, frame generation OFF, pool-mark skip OFF. User still sees black areas. Preparation completed 10,931 pairs / 1,763.6 s, zero reported failures, 303 pairs left to live draws. The same five-shader GPU page fault reproduced at frame 982/fence 6640; 37 audio underruns in 38,000 reported callbacks. See the latest VERSIONS entry; next work is targeted encoder/buffer lifetime diagnosis, not another generic prebuild test.
-- V36 fixes device stamp coverage for pool-mark variants and interrupted preparation, with an explicit skipped-prebuild log. Targeted pipeline/memory/lifetime tests pass. Unsigned `Pragmata-V36.ipa` is built, all ZIP CRCs passed (4,202,708,482 bytes), and it was copied to Strata’s top-level Documents folder. Its import/phone test is pending. The active V35 prebuild passed 10,000/10,931 pairs at the latest snapshot.
-- Only copy files to/from the phone. User imports and launches builds. No signing/installing/launching remotely. Keep raw phone logs local; sanitize shared summaries. Publish nothing beyond the user-authorized source/documentation push.
-- The remote baseline preset `v25/env-frame-pacing.txt` preserves the alias, targets handheld/native 30 FPS and disables frame generation. The active comparison already logs those settings; do not change it mid-run.
-- Goal: sustained handheld 30 FPS, first fault attribution, then stutter/audio investigation. Do not increase audio buffers blindly: the current evidence does not establish that as the cause.
+- Full compute ordering tested on V35: slightly better pacing, zero audio underruns in the snapshot, but same GPU page fault/black areas (frame 818/fence 5462; same five shaders). It is not a rendering fix.
+- V37 adapts DMC5's background descriptor loading and separate prefetch queues, with no skipped draws. It adds bounded per-shader command-buffer isolation to distinguish the three compute kernels from the render pair. The isolated capture is not an FPS benchmark.
+- Targeted tests pass: 192 pipeline/GPU checks and 17 launcher tests. Shader chain unchanged. IPA built and ZIP-verified, copied to Files → Strata → Pragmata-V37.ipa. User has been asked to import over the existing app while preserving data/cache and test the same movie route. Await the result and copy the log.
+- `v25/env-v37-diagnostic.txt` is copied to the existing game's env.txt for the next launch: full ordering, native handheld 30, three exact compute keys in frames 600–1800, residency check on. Existing V35 ignores isolation switches; test with V37 after importing over the existing app and preserving data/cache.
+- Once the user retries the same movie route, copy fresh log.txt before changing anything. Identify the first failed isolated segment and its shader/bindings; do not infer guilt from later error victims. V37 does not yet claim to fix the fault.
 
 ## Older checkpoint — 2026-11-12, packaged 2026-11-14
 

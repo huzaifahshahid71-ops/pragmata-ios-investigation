@@ -1,0 +1,9 @@
+PRAGMATA V37 — performance candidate / GPU-fault investigation
+
+Moved predicted shader/pipeline setup off the render submission thread and separated library prefetch from background pipeline compiles, adapting work from Bad-Man-Will-Cry-5. Required draws are still rendered.
+
+Added a bounded diagnostic around the three suspect compute shaders. Preserved archive caches and the 48 GiB alias setting.
+
+192 targeted GPU/pipeline checks and 17 launcher tests passed.
+
+Full compute ordering slightly improved V35 pacing but did not fix its black areas. V37 still needs the phone test; the GPU fault and sustained full-scene 30 FPS are not yet fixed.
