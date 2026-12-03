@@ -18,6 +18,10 @@ Fully black at 30 FPS after preparation. Cache validation finished in 352.3 s wi
 
 V37 reached gameplay after reopening; preparation only 0.28 s, no bulk prebuild. User sees a void spreading through the scene; log through frame 4,585 has no GPU command-buffer fault. Current phone env for next launch is scan-only MAGSCAN every 60 frames and PASSDUMP every120 (matches no game shader; phase normal). User asked to retry same area and close after blackness. Pull log first, inspect earliest non-finite render target and associated pass/shader before changing texture quality. Next build V38; nothing newly installed/launched by agent.
 
+### Latest scan result / automatic images pending
+
+Completed MAGSCAN: zero GPU errors, zero reported non-finite pixels in supported sampled attachments (21 magenta-pattern notices, all finite). Do not treat NaN propagation as established. Current phone env now captures only presented PNGs at frames900/1200/1500/1800 to v37_scene_%d.png plus PASSDUMP frame1500. User asked to reopen/enter area and play70s; no new run observed yet. Retrieve those four named files and log after done, inspect visually before choosing a correction. Next build V38.
+
 ## Older checkpoint — 2026-11-12, packaged 2026-11-14
 
 The project is paused for team handoff. No background build needs resuming. The goal is **native iOS execution**, with JIT disabled if possible; Mac runs are diagnostic, not the release target.
