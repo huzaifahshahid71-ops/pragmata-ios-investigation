@@ -5,10 +5,10 @@
 Read `VERSIONS.md`'s V35 follow-up and V36 entry first. Continue the existing uncommitted V35 source tree plus V36's prebuild corrections; reconstruct with `v25/V36.patch` over `6e3855c` when needed. Preserve the archive cache and `DM_ALIAS_SIZE=0xC00000000`. The next build after V36 is V37.
 
 - V35 phone log retrieved before changes: launcher had Metal 4 OFF. First GPU page fault at frame 937/fence 6170 near movie startup; subsequent audio reports total 4,633 underruns. Root cause remains open.
-- User comparison with Metal 4 ON is underway. A fresh copy confirms warm-up archive hits and the 10,931-pair prebuild running. Wait for a gameplay result, then copy fresh logs; do not interrupt preparation or change settings underneath it.
+- User comparison with Metal 4 ON and frame generation OFF is underway. A fresh copy confirms warm-up archive hits and the 10,931-pair prebuild running. Wait for a gameplay result, then copy fresh logs; do not interrupt preparation or change settings underneath it.
 - V36 fixes device stamp coverage for pool-mark variants and interrupted preparation, with an explicit skipped-prebuild log. Targeted pipeline/memory/lifetime tests pass. Unsigned `Pragmata-V36.ipa` is built and all ZIP CRCs passed (4,202,708,482 bytes); its phone test is pending.
 - Only copy files to/from the phone. User imports and launches builds. No signing/installing/launching remotely. Keep raw phone logs local; sanitize shared summaries. Publish nothing beyond the user-authorized source/documentation push.
-- The remote baseline preset `v25/env-frame-pacing.txt` preserves the alias, targets handheld/native 30 FPS and disables frame generation. Keep it for the next controlled comparison after this active preparation completes; do not apply it mid-run.
+- The remote baseline preset `v25/env-frame-pacing.txt` preserves the alias, targets handheld/native 30 FPS and disables frame generation. The active comparison already logs those settings; do not change it mid-run.
 - Goal: sustained handheld 30 FPS, first fault attribution, then stutter/audio investigation. Do not increase audio buffers blindly: the current evidence does not establish that as the cause.
 
 ## Older checkpoint — 2026-11-12, packaged 2026-11-14
