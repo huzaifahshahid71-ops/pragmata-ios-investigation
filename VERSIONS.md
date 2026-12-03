@@ -85,6 +85,12 @@ Builds made in this repository's investigation on top of cheemu21's [Guy with a 
 - **First GPU fault:** log line 723, frame 937, fence 6170, immediately after the movie starts. The failed command buffer contains SDF compute shaders `36c47686eec9b9a3_b`, `9049969788825c42_b`, and `9d5de89b049f5915_b`, plus the SDF render pair `83e508085c503370_b` / `12913f6bd859ed62_b`. The log identifies the command buffer but cannot distinguish which encoder or shader faulted. The preceding 532 MiB pool transition from partial views to a whole buffer gives a concrete residency and retirement path to trace.
 - **Audio:** the guest's direct AudioOut stream used 240-frame callbacks at 48 kHz (5 ms). Its first 20,000 callbacks reported zero underruns. The run recorded 4,633 underruns across 72 reports as queue depth fell later. Keep the 5 ms request during diagnosis and measure producer/release timing before changing callback size.
 
+## V35 frame-pacing baseline
+
+- [Handheld baseline settings](v25/env-frame-pacing.txt) target native 30 fps, disable frame generation and enable Metal 4 pipeline prebuild. Merge the keys into `Documents/env.txt` to override saved launcher choices. The existing V35 IPA can use this preset.
+- V35 reported 555 long-frame samples at or after frame 937 with GPU time above 33.33 ms, zero new pipelines and zero texture uploads. Frame generation's own measured GPU interpolation cost reached 5.04 ms at p95 in one 600-frame window. Turning it off frees that work; prebuilding pipelines addresses a separate source of stalls.
+- This is an untested configuration. Recheck the same movie and gameplay route for the first address fault, GPU frame times above 33.33 ms and AudioOut underruns.
+
 ## Still open after V35
 
 - V35's Metal 4 base prebuild and play smoothness with the launcher Metal 4 pipelines toggle enabled, untested.
