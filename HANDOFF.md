@@ -61,3 +61,10 @@ Existing Diagnostic 0.7, JIT disabled; normal MetalFX, default CUT behavior; ali
 Raw captures and game-derived shader sources are intentionally not uploaded. On the originating Mac, they remain in the original investigation's `session2-artifacts/iphone-0.7-culling`, `iphone-0.7-bilinear`, `iphone-0.7-crash` and related folders. Request a narrowly selected, reviewed diagnostic privately if needed. Sanitized history is under `docs/`; old entries can contradict newer findings, so this handoff takes precedence.
 
 Validation of the original work: unsigned iOS 0.7 compiled and packaged; recorder unit tests passed 5/5; documentation link test passed. The full upstream documentation suite had two existing failures (gallery mismatch and an overlength debugging guide). Other-game runtime regression inputs were unavailable. This handoff package itself is validated separately in `VALIDATION.md`.
+
+
+### V37 automatic images — completed 2026-12-03
+
+Retrieved the four presented screenshots (frames 900/1200/1500/1800) and matching log. Frame900 shows title,1200 loading,1500/1800 textured tram-corridor gameplay. Characters show visible surface distortion; the expanding black void is not captured. Do not infer it is fixed. Raw files stay local in logs-v37-20261203/automatic-images (not Git).
+
+The matching run again faults at frame857/fence5731, immediately following startup H.264 activity, in the same five-shader batch: 36c47686eec9b9a3_b, 9d5de89b049f5915_b, 83e508085c503370_b, 12913f6bd859ed62_b, 9049969788825c42_b. Twelve command-buffer execution errors; zero zero-address reports; no reported audio underruns through34000 callbacks. This distinguishes this run from the previous fault-free finite scan. Neither causation of the later void nor a guilty individual shader is established. No source/build/cache change made for this retrieval. Next build remains V38.

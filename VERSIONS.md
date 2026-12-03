@@ -162,3 +162,10 @@ The current `env.txt` and `log.txt` were copied from the phone before any code e
 - Do not implement a speculative float clamp or texture-quality reduction from that hypothesis. No such code/settings change was made.
 - Staged a lighter visual capture for the existing V37: four presented-frame PNGs at frames 900/1200/1500/1800, `v37_scene_%d.png`, and pass bindings at frame 1500. MAGSCAN/isolation/residency diagnostics are removed. User asked to enter same area promptly, play for about 70 s after rendering starts, then close and report done. Last copied log still belonged to the previous scan, so the new image run has not yet been observed.
 - Next action: copy the four PNGs and new log from guest Documents, inspect actual void progression and relate it to the recorded pass/geometry/shader data. No new build is justified before this evidence. Next build number remains V38; caches and alias setting retained.
+
+
+### V37 automatic images — completed 2026-12-03
+
+Retrieved the four presented screenshots (frames 900/1200/1500/1800) and matching log. Frame900 shows title,1200 loading,1500/1800 textured tram-corridor gameplay. Characters show visible surface distortion; the expanding black void is not captured. Do not infer it is fixed. Raw files stay local in logs-v37-20261203/automatic-images (not Git).
+
+The matching run again faults at frame857/fence5731, immediately following startup H.264 activity, in the same five-shader batch: 36c47686eec9b9a3_b, 9d5de89b049f5915_b, 83e508085c503370_b, 12913f6bd859ed62_b, 9049969788825c42_b. Twelve command-buffer execution errors; zero zero-address reports; no reported audio underruns through34000 callbacks. This distinguishes this run from the previous fault-free finite scan. Neither causation of the later void nor a guilty individual shader is established. No source/build/cache change made for this retrieval. Next build remains V38.
