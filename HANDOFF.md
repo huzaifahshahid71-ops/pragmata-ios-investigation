@@ -68,3 +68,12 @@ Validation of the original work: unsigned iOS 0.7 compiled and packaged; recorde
 Retrieved the four presented screenshots (frames 900/1200/1500/1800) and matching log. Frame900 shows title,1200 loading,1500/1800 textured tram-corridor gameplay. Characters show visible surface distortion; the expanding black void is not captured. Do not infer it is fixed. Raw files stay local in logs-v37-20261203/automatic-images (not Git).
 
 The matching run again faults at frame857/fence5731, immediately following startup H.264 activity, in the same five-shader batch: 36c47686eec9b9a3_b, 9d5de89b049f5915_b, 83e508085c503370_b, 12913f6bd859ed62_b, 9049969788825c42_b. Twelve command-buffer execution errors; zero zero-address reports; no reported audio underruns through34000 callbacks. This distinguishes this run from the previous fault-free finite scan. Neither causation of the later void nor a guilty individual shader is established. No source/build/cache change made for this retrieval. Next build remains V38.
+
+
+### Video-confirmed spreading black regions — 2026-12-03
+
+User supplied ScreenRecording_12-03-2026 21-13-00_1.mp4 (37.79 s). Earlier timed images missed the failure and must not stand in for the affected frames. Extracted timeline shows textured gameplay at20s, then large dark tile/block-edged regions occluding the scene at22.6s, widespread blackness at25–30s, recovery with camera movement at32.6s and blackness again at35.1s. HUD remains intact. This identifies the visual symptom, not a guilty rendering pass.
+
+Fresh phone env.txt/log.txt retrieved before changes; this latest run has no command-buffer execution errors and reaches frame3023/background. Thus the spreading blackness can occur without the separate repeated startup GPU address fault. Previous finite scan only ruled out reported nonfinite pixels in supported sampled attachments, not finite black output or attachment preservation problems.
+
+One-variable comparison copied to existing V37: DM_NVN_UNWRITTEN_DC=0 (optional unwritten-attachment store elision disabled). Existing native30/full compute ordering and48GiB alias preserved; cache untouched. Removed stale PASSDUMP, capture presented frames1500/1800/2100/2400/2700 as storecheck_%d.png. Await user replay of same room, then retrieve results; do not call this a fix or ship it as V38 without evidence. Baseline and comparison settings and current log preserved locally in logs-v37-20261203/video-confirmed. No source edits, installation, launch or phone input performed. Next build V38.
