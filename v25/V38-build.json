@@ -5,7 +5,7 @@
   "zip_crc": "all entries passed",
   "shader_chain": "d276e3d59713",
   "alias": "0xC00000000",
-  "phone_test": "pending manual import and user-triggered capture",
+  "phone_test": "menu capture verified; black scene and zero-transmission fog captured; no rendering fix yet",
   "offline_pipeline_archive_bundled": false,
   "romfs_bundled": false,
   "purpose": "bounded render-stage diagnostic, not a confirmed rendering fix",
