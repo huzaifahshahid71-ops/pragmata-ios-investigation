@@ -1,0 +1,11 @@
+PRAGMATA V36 — preparation fixes / stability investigation
+
+Fixed pipeline preparation tracking when switching the hidden-surface option on or off. Interrupted preparation no longer gets marked complete. Existing archive caches are preserved.
+
+Added a clear log message when Metal 4 is off and pipeline base preparation cannot run.
+
+Built and checked the unsigned V36 IPA. 167 targeted pipeline/GPU-memory checks and 17 launcher tests passed. Kept DM_ALIAS_SIZE=0xC00000000.
+
+The latest V35 log had Metal 4 disabled, a GPU address fault and later audio underruns. A handheld 30 FPS comparison with Metal 4 enabled is underway.
+
+GPU fault, black textures, stutters and audio dropouts are still under investigation. V36 is a test candidate, not a confirmed stability fix.

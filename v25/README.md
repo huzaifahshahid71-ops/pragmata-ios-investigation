@@ -1,10 +1,10 @@
-# The V25 track: V26 to V35
+# The V25 track: V26 to V36
 
 This track continues cheemu21's V25 (`cheemu21/guy-with-a-kid-on-his-back` at `6e3855c`). Builds are numbered on from V25; [VERSIONS.md](../VERSIONS.md) has each version's changes and test results. The root `UPSTREAM.json` / `patches/current.patch` checkpoint (over nxnative) is unchanged.
 
 | File | What it is |
 |---|---|
-| `V35.patch` | **Current:** every change from V25 to V35 |
+| `V36.patch` | **Current candidate:** every change from V25 to V36 |
 | `app-env.txt` | Settings V35 bakes into the app (`--env-file`): the address-space setting |
 | `env-hsr-on.txt`, `env-hsr-off.txt` | Test files for the phone's `Documents/env.txt`: V32's hidden-surface change on or off, with timing logs |
 | `V31.patch` | V31 (the last version tested on the phone), kept for reference |
@@ -12,17 +12,17 @@ This track continues cheemu21's V25 (`cheemu21/guy-with-a-kid-on-his-back` at `6
 | `UPSTREAM.json` | The base commit, the patch's SHA-256, the shader chain |
 | `QUEUE-STALL.md` | The investigation behind the queue fix |
 
-## Build V35 (shareable: no archive in the IPA)
+## Build V36 (shareable: no archive in the IPA)
 
 ```sh
 git clone https://github.com/cheemu21/guy-with-a-kid-on-his-back.git work/guy-v25
 cd work/guy-v25
 git checkout 6e3855c1dd3ff198f7a24cdd581641c23b3da5e7
-git apply ../../v25/V35.patch
+git apply ../../v25/V36.patch
 python3 scripts/build_ipa_from_nsp.py "/path/to/your dump.nup" --platform ios --romfs separate --env-file ../../v25/app-env.txt --gpu none
 ```
 
-Check the patch with `shasum -a 256 v25/V35.patch` against `UPSTREAM.json`. Use Python 3.14 (first on `PATH`: `build_ipa.sh` runs the archive tool with `python3`) and Xcode 27.2 with Metal 32023.922.4.
+Check the patch with `shasum -a 256 v25/V36.patch` against `UPSTREAM.json`. Use Python 3.14 (first on `PATH`: `build_ipa.sh` runs the archive tool with `python3`) and Xcode 27.2 with Metal 32023.922.4.
 
 - **Build time:** the first build compiles 36,649 shaders, about 40 minutes on an M5 MacBook Pro.
 - **Without `--gpu none`:** the IPA instead carries a 3.1 GB A19 Pro archive (as V32).
@@ -40,3 +40,7 @@ Check the patch with `shasum -a 256 v25/V35.patch` against `UPSTREAM.json`. Use 
   - **Pool read marks compiled out on steady frames** (nxnative `c0fdbda57d`, adapted). The pieces: `dmsh_reflect.py` POOL_MARK; `dmsh_abi.h` `DMSH_POOL_MARK_FC`; `nvn_pso_skey.h` `pool_mark_off`; in `nvn_mtl.m`, the `FnOff` bitmask, `pso_key_off`, `pool_mark_off()` and the prepare-step twins; and `pso_offline.py`, whose archive holds both variants. This is a new shader chain, `d276e3d59713`.
   - **The phone's prebuild** reads `pso_archive_pairs.tsv` (bundled by `build_ipa.sh`) and builds both variants.
 - **`app-env.txt`:** `DM_ALIAS_SIZE=0xC00000000` (the boot crash). The prebuild is on.
+
+## V36 validation and limits
+
+See `../VERSIONS.md` for the phone baseline and test results. V36 corrects device prebuild stamps; it does not yet fix or establish the cause of the GPU address fault. Preserve archive caches. Raw device logs and game-derived binaries are kept out of this source repository.

@@ -1,13 +1,14 @@
 {
   "url": "https://github.com/cheemu21/guy-with-a-kid-on-his-back.git",
   "commit": "6e3855c1dd3ff198f7a24cdd581641c23b3da5e7",
-  "patch": "v25/V35.patch",
-  "patch_sha256": "3689d8299e9db1bfef797f897983442e3cf35d3e3a12bbf8915f2a7e2190a92c",
+  "patch": "v25/V36.patch",
+  "patch_sha256": "73d3296e9576a7bfb977e6bc809a540bc47b35831045b799bb7f2884a49f82e5",
   "env_file": "v25/app-env.txt",
-  "build": "V35",
+  "build": "V36",
   "earlier_patches": {
     "V29": "v25/queuefix.patch",
-    "V31": "v25/V31.patch"
+    "V31": "v25/V31.patch",
+    "V35": "v25/V35.patch"
   },
   "shader_chain": "d276e3d59713",
   "profile": "0400C76024710000",

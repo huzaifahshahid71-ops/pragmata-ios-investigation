@@ -1,6 +1,6 @@
 # Versions after V25
 
-Builds made in this repository's investigation on top of cheemu21's [Guy with a Kid on His Back](https://github.com/cheemu21/guy-with-a-kid-on-his-back) V25 (`6e3855c`), numbered on from it. Every one was built on an Apple M5 MacBook Pro (Xcode 27.2, Metal 32023.922.4, shader chain `63853cc4c4e3`) and tested on an **iPhone 17 Pro** (A19 Pro, 12 GB, iOS 27.2, Strata with JIT off) in handheld mode unless stated. The IPAs themselves are not published; the source changes are in [`v25/`](v25/README.md).
+Builds made in this repository's investigation on top of cheemu21's [Guy with a Kid on His Back](https://github.com/cheemu21/guy-with-a-kid-on-his-back) V25 (`6e3855c`), numbered on from it. Builds were made on an Apple M5 MacBook Pro (Xcode 27.2, Metal 32023.922.4, shader chain `63853cc4c4e3`) with phone tests on an **iPhone 17 Pro** (A19 Pro, 12 GB, iOS 27.2, Strata with JIT off) in handheld mode unless stated. Each entry identifies whether its phone test is complete. The IPAs themselves are not published; the source changes are in [`v25/`](v25/README.md).
 
 ## Before V26: getting V25 to start (2026-11-29)
 
@@ -99,3 +99,21 @@ Builds made in this repository's investigation on top of cheemu21's [Guy with a 
 - Identify the faulting encoder within fence 6170 and verify residency across the whole-pool transition.
 - Resolve direct AudioOut starvation and verify the underrun count at the same gameplay point.
 - Corrupted loop-cap hit records in one burst (see [v25/QUEUE-STALL.md](v25/QUEUE-STALL.md)).
+
+## V35 follow-up — phone log retrieved 2026-12-03
+
+The current `env.txt` and `log.txt` were copied from the phone before any code edit. Raw logs remain local because they contain device/container paths.
+
+- **Actual configuration:** Handheld, target 30 FPS, frame generation on, pool-mark skipping off. The saved launcher choice set `DM_PSO_MTL4=0`, overriding the profile's on default. Preparation ran with zero pipeline bases; hybrid pipelines were off. Enabling the prebuild toggle alone cannot override this dependency.
+- **First GPU failure:** frame 937, fence 6170, a GPU address/page fault around the movie start. The command buffer named compute shaders `36c47686eec9b9a3`, `9049969788825c42`, `9d5de89b049f5915` and vertex/pixel shaders `83e508085c503370` / `12913f6bd859ed62`. This is a candidate set, not attribution to one shader. The raw-memory compute shader is in that set; no evidence yet proves a residency or translation error.
+- **Stutters/audio:** the audio reports appearing before the first fault show zero underruns; reports after it total 4,633 underruns. Of 1,096 slow-frame records, 37 precede the fault and 1,059 follow it. Their GPU medians are 16.9 and 36.0 ms respectively. These are *slow-frame samples*, not whole-run percentiles; scene changes and thermal state also prevent treating this as a controlled performance comparison.
+- **Comparison underway:** user was asked to enable Metal 4 pipelines and replay the same handheld/30 FPS route. A subsequent copied log confirms `DM_PSO_MTL4=1`, 17 warm-up bases compiled and 703 archive hits, then the 10,931-pair preparation running (6,000 pairs, zero failures at the latest snapshot). No gameplay result yet. The existing cache was preserved.
+
+## V36 — prebuild coverage correctness (2026-12-03, candidate)
+
+- Device preparation stamps now distinguish marked-only coverage from both pool-mark variants. Previously, preparation with `DM_NVN_POOL_MARK_SKIP=0` could leave a stamp that incorrectly skipped the marks-off bases after enabling it. An old stamp triggers a coverage recheck; existing archive binaries remain reusable and are not deleted by this change. The offline archive's stamp format is unchanged.
+- An interrupted preparation is stamped complete only when every scheduled pair finished and shutdown was not requested. Merely handing out all pair indices is not completion.
+- Preparation explicitly logs when hybrid/Metal 4 pipelines are disabled, explaining why no bases were built. It does not silently override the player's choice.
+- **Validation:** `t_pso_stall` 120 checks, `t_gmem_words` 29 checks, `t_pool_retire` 18 checks, all passed with Metal validation on. The prebuild fixture explicitly disables marks-off twins because its synthetic shaders have no pool-mark constant; five added checks cover variant stamp compatibility. Launcher settings tests also passed. No shader translation/chain changes. Full five-game regressions were not run: only PRAGMATA inputs are available in this investigation; these targeted tests cover the changed prebuild and nearby GPU lifetime mechanisms.
+- **Build:** unsigned `Pragmata-V36.ipa`, `--gpu none`, shader chain `d276e3d59713`. Packaging and ZIP integrity checks completed: 4,202,708,482 bytes; SHA-256 `638081c5c1c7ea312b51a893bba76016a58354dc8a6a5f2e5010f8be02b812e1`. `DM_ALIAS_SIZE=0xC00000000` remains baked in. No cache cleanup, phone installation, app launch, signing or save changes were performed.
+- **Still open:** the GPU page fault, black textures, post-fault stalls and audio underruns are not fixed or retested by V36. Handheld sustained 30 FPS remains the validation target. Do not describe this candidate as a stability fix until the phone test passes.

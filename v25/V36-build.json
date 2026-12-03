@@ -1,0 +1,11 @@
+{
+  "build": "V36",
+  "size_bytes": 4202708482,
+  "sha256": "638081c5c1c7ea312b51a893bba76016a58354dc8a6a5f2e5010f8be02b812e1",
+  "zip_crc": "all entries passed",
+  "alias": "0xC00000000",
+  "shader_chain": "d276e3d59713",
+  "offline_pipeline_archive_bundled": false,
+  "romfs_bundled": false,
+  "phone_test": "pending"
+}

@@ -1,21 +1,15 @@
 # Start here
 
-## Current: V35, 2026-11-30
+## Current: V36 candidate, 2026-12-03
 
-Work continues on cheemu21's V25 line (`6e3855c`); builds are numbered on from it, and [VERSIONS.md](VERSIONS.md) has V26–V35. Reconstruct with [`v25/V35.patch`](v25/README.md), `--env-file v25/app-env.txt --gpu none`.
+Read `VERSIONS.md`'s V35 follow-up and V36 entry first. Continue the existing uncommitted V35 source tree plus V36's prebuild corrections; reconstruct with `v25/V36.patch` over `6e3855c` when needed. Preserve the archive cache and `DM_ALIAS_SIZE=0xC00000000`. The next build after V36 is V37.
 
-- **Last tested state, V31:** handheld at a fairly stable 30 fps on an iPhone 17 Pro, with no crash, queue stalls or pipeline waits in about 7 minutes. Docked about 24 fps, cutscenes about 20.
-- **V32–V35, untested on the phone:**
-  - **The hidden-surface port (nxnative `c0fdbda57d`, adapted).** Pool read marks are compiled out on steady frames and kept on for warm-up, streaming, one frame in 30, and one frame before each texture-usage pass. There is a new shader chain, `d276e3d59713`.
-  - **V35, shareable:** no archive in the IPA. The phone's prebuild takes `pso_archive_pairs.tsv` (10,931 pairs) and builds both mark variants before the first frame.
-  - **V34 showed why the bases matter:** without an archive or a prebuild, play stalled up to 5.8 s on missing stand-ins.
-- **Next:**
-  1. Test V35: the first-launch time, smoothness in new areas, and textures.
-  2. Compare `v25/env-hsr-on.txt` against `env-hsr-off.txt` for GPU time in docked play and cutscenes.
-  3. Then a true full screen (game-code patches), the movie-start GPU fault, and the corrupted loop-cap hit records.
-- **Rollback:** each change can be turned off in `Documents/env.txt`: `DM_NVN_POOL_MARK_SKIP=0`, `DM_PSO_PREBUILD=0`, `DM_LOOP_GROUPS=0`, `DM_NVN_BARRIER=full` or `DM_PSO_MTL4=0`. V31's IPA is the last tested build.
-
-The older nxnative checkpoint below is kept as it was.
+- V35 phone log retrieved before changes: launcher had Metal 4 OFF. First GPU page fault at frame 937/fence 6170 near movie startup; subsequent audio reports total 4,633 underruns. Root cause remains open.
+- User comparison with Metal 4 ON is underway. A fresh copy confirms warm-up archive hits and the 10,931-pair prebuild running. Wait for a gameplay result, then copy fresh logs; do not interrupt preparation or change settings underneath it.
+- V36 fixes device stamp coverage for pool-mark variants and interrupted preparation, with an explicit skipped-prebuild log. Targeted pipeline/memory/lifetime tests pass. Unsigned `Pragmata-V36.ipa` is built and all ZIP CRCs passed (4,202,708,482 bytes); its phone test is pending.
+- Only copy files to/from the phone. User imports and launches builds. No signing/installing/launching remotely. Keep raw phone logs local; sanitize shared summaries. Publish nothing beyond the user-authorized source/documentation push.
+- The remote baseline preset `v25/env-frame-pacing.txt` preserves the alias, targets handheld/native 30 FPS and disables frame generation. Keep it for the next controlled comparison after this active preparation completes; do not apply it mid-run.
+- Goal: sustained handheld 30 FPS, first fault attribution, then stutter/audio investigation. Do not increase audio buffers blindly: the current evidence does not establish that as the cause.
 
 ## Older checkpoint — 2026-11-12, packaged 2026-11-14
 
