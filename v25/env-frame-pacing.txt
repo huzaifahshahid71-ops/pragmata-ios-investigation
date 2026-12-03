@@ -1,0 +1,11 @@
+# PRAGMATA V35 frame-pacing baseline for Documents/env.txt.
+# Merge these keys into an existing file so unrelated settings are preserved.
+# Start in handheld mode with a 30 fps target and no interpolation.
+DM_ALIAS_SIZE=0xC00000000
+DM_OPMODE=0
+DM_FPS_TARGET=30
+DM_FRAMEGEN=0
+DM_PSO_MTL4=1
+DM_PSO_PREBUILD=1
+# Keep the V35 hidden-surface comparison in the same mode as the logged run.
+DM_NVN_POOL_MARK_SKIP=0
