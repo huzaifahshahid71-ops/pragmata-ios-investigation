@@ -14,6 +14,10 @@ Read the latest VERSIONS.md entries. V37 patch reconstructs the current uncommit
 
 Fully black at 30 FPS after preparation. Cache validation finished in 352.3 s with zero compiles; new marked-only completion stamp saved. Log reaches frame 2,700, no GPU address fault. Diagnostics removed from phone env.txt (only a file copy); user asked to reopen existing V37 normally. Await result, then copy log. Do not claim the original rendering fault fixed or another IPA needed yet.
 
+### Latest normal-settings gameplay / next capture
+
+V37 reached gameplay after reopening; preparation only 0.28 s, no bulk prebuild. User sees a void spreading through the scene; log through frame 4,585 has no GPU command-buffer fault. Current phone env for next launch is scan-only MAGSCAN every 60 frames and PASSDUMP every120 (matches no game shader; phase normal). User asked to retry same area and close after blackness. Pull log first, inspect earliest non-finite render target and associated pass/shader before changing texture quality. Next build V38; nothing newly installed/launched by agent.
+
 ## Older checkpoint — 2026-11-12, packaged 2026-11-14
 
 The project is paused for team handoff. No background build needs resuming. The goal is **native iOS execution**, with JIT disabled if possible; Mac runs are diagnostic, not the release target.
