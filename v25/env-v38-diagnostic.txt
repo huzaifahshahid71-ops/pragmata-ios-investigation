@@ -1,0 +1,18 @@
+# V32 hidden-pixel fix OFF: texture read marks always on, as in V31
+DM_NVN_POOL_MARK_SKIP=0
+# diagnostics: GPU pass timing every 900 frames; each draw that waited over 20 ms for its pipeline
+DM_NVN_GPUPROF=every:900
+DM_PSO_WAITLOG=1
+
+# Targeted RE Engine ordering comparison; no pipeline cache reset.
+DM_NVN_DISPATCH_BARRIER=full
+DM_OPMODE=0
+DM_FPS_TARGET=30
+DM_FRAMEGEN=0
+DM_PSO_MTL4=1
+DM_PSO_PREBUILD=1
+DM_ALIAS_SIZE=0xC00000000
+
+# Four presented-frame images; no altered shaders or texture quality.
+# V38: user-triggered capture from the in-game menu; no timed screenshots.
+DM_RENDER_DIAGNOSTICS=1

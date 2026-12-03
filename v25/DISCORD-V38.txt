@@ -1,0 +1,7 @@
+PRAGMATA V38 — targeted rendering diagnostic
+
+Adds “Capture faulty frame” to the in-game menu in diagnostic mode. Captures the scene’s rendering stages when you trigger it, including raw lighting and integer visibility data. Capture copies are capped at128 MiB /96 attachments.
+
+No shader-chain change, pipeline-cache reset or game-data replacement. Keep the existing data container when importing.
+
+The spreading blackness survives both full draw ordering and full compute ordering. This build diagnoses that fault; it does not claim to fix it or guarantee stable30 FPS.19 GPU checks passed, including a repeat with the separate encoding thread; the launcher storage check also passed.

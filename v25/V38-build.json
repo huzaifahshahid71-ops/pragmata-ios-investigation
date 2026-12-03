@@ -1,0 +1,13 @@
+{
+  "build": "V38",
+  "size_bytes": 4202716639,
+  "sha256": "a955e9dfc0d04889bad3158e3df50f874cf7244672cad3d1ce6d5b628db48fbb",
+  "zip_crc": "all entries passed",
+  "shader_chain": "d276e3d59713",
+  "alias": "0xC00000000",
+  "phone_test": "pending manual import and user-triggered capture",
+  "offline_pipeline_archive_bundled": false,
+  "romfs_bundled": false,
+  "purpose": "bounded render-stage diagnostic, not a confirmed rendering fix",
+  "checks": "19 GPU checks, repeated with separate encoding thread; launcher storage harness passes"
+}
