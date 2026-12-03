@@ -10,6 +10,10 @@ Read the latest VERSIONS.md entries. V37 patch reconstructs the current uncommit
 - `v25/env-v37-diagnostic.txt` is copied to the existing game's env.txt for the next launch: full ordering, native handheld 30, three exact compute keys in frames 600–1800, residency check on. Existing V35 ignores isolation switches; test with V37 after importing over the existing app and preserving data/cache.
 - Once the user retries the same movie route, copy fresh log.txt before changing anything. Identify the first failed isolated segment and its shader/bindings; do not infer guilt from later error victims. V37 does not yet claim to fix the fault.
 
+### Latest V37 result
+
+Fully black at 30 FPS after preparation. Cache validation finished in 352.3 s with zero compiles; new marked-only completion stamp saved. Log reaches frame 2,700, no GPU address fault. Diagnostics removed from phone env.txt (only a file copy); user asked to reopen existing V37 normally. Await result, then copy log. Do not claim the original rendering fault fixed or another IPA needed yet.
+
 ## Older checkpoint — 2026-11-12, packaged 2026-11-14
 
 The project is paused for team handoff. No background build needs resuming. The goal is **native iOS execution**, with JIT disabled if possible; Mac runs are diagnostic, not the release target.
