@@ -1,0 +1,1 @@
+Recovered the captured fog constants and reproduced half-float overflow locally. Repeated fog-history updates amplify the overflow, but the local test does not yet reproduce the near-camera corruption seen on iPhone. No new IPA or claimed fix yet. V38 and all pipeline caches are unchanged; next build is V39.
